@@ -182,8 +182,8 @@ class AltaTests(unittest.TestCase):
     def test_h02_cud_alta_integral(self):
         from datetime import date
         casos = [
-            ('omitido', 'omitido', 400),
-            (None, None, 400), ('', '', 400), ('   ', '', 400),
+            ('omitido', 'omitido', 201),
+            (None, None, 201), ('', '', 201), ('   ', '', 201),
             ('   ', '2027-01-01', 400), ('N', None, 400), ('N', '', 400),
             (None, '2027-01-01', 400), ('', '2027-01-01', 400),
             ('N' * 21, '2027-01-01', 400), ('N', '2027-02-30', 400), ('N', 'no-fecha', 400),
@@ -210,8 +210,10 @@ class AltaTests(unittest.TestCase):
                     self.assertEqual(self.f.snapshot(), antes)
                 else:
                     p = s.Paciente.objects.get(pk=r.json()['id_paciente'])
-                    self.assertEqual(p.cud_numero, numero.strip())
-                    self.assertEqual(p.cud_vencimiento, date.fromisoformat(fecha))
+                    num_esp = numero.strip() if isinstance(numero, str) and numero != 'omitido' and numero.strip() else None
+                    fec_esp = date.fromisoformat(fecha) if fecha not in ('omitido', None, '') else None
+                    self.assertEqual(p.cud_numero, num_esp)
+                    self.assertEqual(p.cud_vencimiento, fec_esp)
 
     def test_h02_cud_completo_reversion_transaccional(self):
         datos = self.datos()

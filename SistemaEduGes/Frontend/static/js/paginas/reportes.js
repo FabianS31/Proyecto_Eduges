@@ -48,6 +48,7 @@ const estado = {
     cargando: false,
     consulta: 0,
     consultaDetalle: 0,
+    detalleSesionActual: null,
     resultadosVigentes: false,
 };
 
@@ -183,9 +184,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Ajuste de interfaz según rol (CU11)
 // ============================================================
 function configurarPermisosYRoles() {
-    const campoTrabajo = $('campo-turno-trabajo');
-    if (campoTrabajo) campoTrabajo.hidden = estado.usuario?.rol?.nombre === 'Administrador';
-
     if (estado.esPro) {
         // El padrón está limitado por el servidor a pacientes autorizados.
         const tabProfesionales = $('tab-profesionales');
@@ -347,7 +345,20 @@ function conectarEventos() {
     // Botón Imprimir / Guardar en PDF
     $('btn-imprimir').addEventListener('click', () => {
         if (!estado.resultadosVigentes || estado.cargando) return;
+        document.body?.classList?.remove('eg-print-sesion-modal');
         actualizarMembreteImpresion();
+        window.print();
+    });
+
+    // Botón Imprimir / Guardar en PDF dentro del detalle de sesión clínica
+    $('btn-imprimir-detalle-sesion')?.addEventListener('click', () => {
+        const btnImprimirDetalle = $('btn-imprimir-detalle-sesion');
+        if (!btnImprimirDetalle || btnImprimirDetalle.disabled || !estado.detalleSesionActual) return;
+        const limpiarModoDetalle = () => {
+            document.body?.classList?.remove('eg-print-sesion-modal');
+        };
+        window.addEventListener('afterprint', limpiarModoDetalle, { once: true });
+        document.body?.classList?.add('eg-print-sesion-modal');
         window.print();
     });
 
@@ -359,6 +370,10 @@ function conectarEventos() {
 
     $('modal-detalle-sesion-reporte')?.addEventListener('hide.bs.modal', () => {
         estado.consultaDetalle++;
+        limpiarDetalleSesion();
+    });
+    $('modal-detalle-sesion-reporte')?.addEventListener('hidden.bs.modal', () => {
+        limpiarDetalleSesion();
     });
 
     // Consulta rápida de sesión clínica desde la tabla (Ítems 9 y 10 Minuta)
@@ -383,22 +398,69 @@ function conectarEventos() {
 // ============================================================
 // Modal de detalle de sesión clínica (Ítems 9, 10 y 11 Minuta)
 // ============================================================
+function limpiarDetalleSesion() {
+    estado.detalleSesionActual = null;
+    const btnImprimirDetalle = $('btn-imprimir-detalle-sesion');
+    if (btnImprimirDetalle) btnImprimirDetalle.disabled = true;
+
+    for (const id of ['det-sesion-resultado', 'det-sesion-trabajo', 'det-sesion-nota-especial']) {
+        const el = $(id);
+        if (el) el.textContent = '';
+    }
+    for (const id of ['det-sesion-seccion-trabajo', 'det-sesion-seccion-clinica', 'det-sesion-aviso-admin']) {
+        $(id)?.classList.add('d-none');
+    }
+
+    const estadoModalEl = $('det-sesion-estado');
+    if (estadoModalEl) {
+        estadoModalEl.textContent = '—';
+        estadoModalEl.className = 'badge bg-light text-secondary border';
+    }
+
+    for (const id of [
+        'print-sesion-paciente',
+        'print-sesion-fecha-hora',
+        'print-sesion-profesional',
+        'print-sesion-estado',
+        'print-sesion-fecha-emision',
+        'print-sesion-diagnostico',
+        'print-sesion-trabajo',
+        'print-sesion-nota',
+    ]) {
+        const el = $(id);
+        if (el) el.textContent = '';
+    }
+    $('print-sesion-seccion-trabajo')?.classList.add('d-none');
+    $('print-sesion-seccion-nota')?.classList.add('d-none');
+}
+
 async function abrirDetalleSesion(turnoId) {
     const modalEl = $('modal-detalle-sesion-reporte');
     if (!modalEl) return;
 
     const consulta = ++estado.consultaDetalle;
+    limpiarDetalleSesion();
+
     const bsModal = window.bootstrap?.Modal?.getOrCreateInstance(modalEl) || new bootstrap.Modal(modalEl);
     bsModal.show();
 
     const turno = estado.resultados.find((t) => String(t.id) === String(turnoId));
+    const pacienteTexto = turno?.paciente ? `${turno.paciente.apellido}, ${turno.paciente.nombre}` : '—';
+    const fechaTexto = turno ? formatearFecha(turno.fecha) : '—';
+    const horaTexto = turno?.hora ? `${String(turno.hora).slice(0, 5)} hs` : '—';
+    const profesionalTexto = turno?.profesional ? `${turno.profesional.apellido}, ${turno.profesional.nombre}` : '—';
+    const estadoTexto = turno?.estado?.nombre || '—';
 
     // Llenar encabezado con los datos conocidos del turno
-    if (turno) {
-        $('det-sesion-paciente').textContent = turno.paciente ? `${turno.paciente.apellido}, ${turno.paciente.nombre}` : '—';
-        $('det-sesion-fecha').textContent = formatearFecha(turno.fecha);
-        $('det-sesion-hora').textContent = turno.hora ? `${String(turno.hora).slice(0, 5)} hs` : '—';
-        $('det-sesion-profesional').textContent = turno.profesional ? `${turno.profesional.apellido}, ${turno.profesional.nombre}` : '—';
+    $('det-sesion-paciente').textContent = pacienteTexto;
+    $('det-sesion-fecha').textContent = fechaTexto;
+    $('det-sesion-hora').textContent = horaTexto;
+    $('det-sesion-profesional').textContent = profesionalTexto;
+    const estadoEl = $('det-sesion-estado');
+    if (estadoEl) {
+        estadoEl.textContent = estadoTexto;
+        const claseChip = obtenerClaseChipTurno(turno?.estado?.id);
+        estadoEl.className = claseChip ? `eg-chip ${claseChip}` : 'badge bg-light text-secondary border';
     }
 
     const cargandoEl = $('det-sesion-cargando');
@@ -422,29 +484,73 @@ async function abrirDetalleSesion(turnoId) {
 
         const seccionTrabajoEl = $('det-sesion-seccion-trabajo');
 
-        // Diagnóstico (visible para todos los roles autorizados)
-        resultadoEl.textContent = sesion.diagnostico || 'Sin registrar';
+        // Secreto profesional estricto según rol y campos devueltos por GET /api/sesiones/<turno_id>/
+        const esSuperAdmin = estado.usuario?.rol?.nombre === 'SuperAdministrador';
+        const esAdminPuro = !estado.esPro && !esSuperAdmin;
+        const puedeVerTrabajo = !esAdminPuro && Object.hasOwn(sesion, 'trabajo_sesion');
+        const puedeVerNota = !esAdminPuro && Object.hasOwn(sesion, 'nota_sesion');
+        const diagnosticoTexto = sesion.diagnostico || 'Sin registrar';
 
-        // Validación de secreto profesional:
-        // Administrador puro SOLAMENTE puede ver Diagnóstico.
-        // No tiene acceso a trabajo de sesión ni notas confidenciales.
-        const esAdminPuro = !estado.esPro && !estado.usuario?.is_superuser;
-        if (esAdminPuro) {
-            if (seccionTrabajoEl) seccionTrabajoEl.classList.add('d-none');
-            seccionClinicaEl.classList.add('d-none');
-            avisoAdminEl.classList.remove('d-none');
-        } else {
+        // Diagnóstico (visible para todos los roles autorizados por el servidor)
+        resultadoEl.textContent = diagnosticoTexto;
+
+        if (puedeVerTrabajo) {
             if (seccionTrabajoEl) seccionTrabajoEl.classList.remove('d-none');
             trabajoEl.textContent = sesion.trabajo_sesion || 'Sin detalle de trabajo registrado.';
-            if (turno && sesion.trabajo_sesion) {
-                turno.trabajo_sesion = sesion.trabajo_sesion;
-            }
-            seccionClinicaEl.classList.remove('d-none');
-            avisoAdminEl.classList.add('d-none');
-            notaEspecialEl.textContent = sesion.nota_sesion || 'Sin notas especiales.';
+        } else {
+            if (seccionTrabajoEl) seccionTrabajoEl.classList.add('d-none');
+            trabajoEl.textContent = '';
         }
+
+        if (puedeVerNota) {
+            seccionClinicaEl.classList.remove('d-none');
+            notaEspecialEl.textContent = sesion.nota_sesion || 'Sin notas especiales.';
+        } else {
+            seccionClinicaEl.classList.add('d-none');
+            notaEspecialEl.textContent = '';
+        }
+
+        if (esAdminPuro) {
+            avisoAdminEl.classList.remove('d-none');
+        } else {
+            avisoAdminEl.classList.add('d-none');
+        }
+
+        const escribirTextoPrint = (id, valor) => {
+            const nodo = $(id);
+            if (nodo) nodo.textContent = valor;
+        };
+        escribirTextoPrint('print-sesion-paciente', pacienteTexto);
+        escribirTextoPrint('print-sesion-fecha-hora', `${fechaTexto}${horaTexto !== '—' ? ` · ${horaTexto}` : ''}`);
+        escribirTextoPrint('print-sesion-profesional', profesionalTexto);
+        escribirTextoPrint('print-sesion-estado', estadoTexto);
+        escribirTextoPrint('print-sesion-fecha-emision', formatearFecha(hoyISO()));
+        escribirTextoPrint('print-sesion-diagnostico', diagnosticoTexto);
+
+        const printTrabajoSec = $('print-sesion-seccion-trabajo');
+        if (puedeVerTrabajo) {
+            printTrabajoSec?.classList.remove('d-none');
+            escribirTextoPrint('print-sesion-trabajo', sesion.trabajo_sesion || 'Sin detalle de trabajo registrado.');
+        } else {
+            printTrabajoSec?.classList.add('d-none');
+            escribirTextoPrint('print-sesion-trabajo', '');
+        }
+
+        const printNotaSec = $('print-sesion-seccion-nota');
+        if (puedeVerNota) {
+            printNotaSec?.classList.remove('d-none');
+            escribirTextoPrint('print-sesion-nota', sesion.nota_sesion || 'Sin notas especiales.');
+        } else {
+            printNotaSec?.classList.add('d-none');
+            escribirTextoPrint('print-sesion-nota', '');
+        }
+
+        estado.detalleSesionActual = { turnoId, pacienteTexto, estadoTexto };
+        const btnImprimirDetalle = $('btn-imprimir-detalle-sesion');
+        if (btnImprimirDetalle) btnImprimirDetalle.disabled = false;
     } catch (error) {
         if (consulta !== estado.consultaDetalle) return;
+        limpiarDetalleSesion();
         cargandoEl.classList.add('d-none');
         errorEl.classList.remove('d-none');
         renderizar(errorEl, bloqueError('No se encontró o no se pudo consultar el registro de sesión clínica para este turno.'));
@@ -510,14 +616,6 @@ async function consultarReporte() {
         return;
     }
 
-    if (estado.tipo === 'turnos' && estado.usuario?.rol?.nombre !== 'Administrador'
-        && [...($('filtro-turno-trabajo')?.value.trim() ?? '')].length > 200) {
-        const mensaje = 'El filtro Trabajo admite hasta 200 caracteres.';
-        notificar(mensaje, 'error');
-        renderizar($('reporte-estado'), bloqueError(mensaje));
-        return;
-    }
-
     estado.cargando = true;
     const btnSubmit = $('btn-aplicar-filtros');
     botonCargando(btnSubmit, true, 'Consultando…');
@@ -544,9 +642,6 @@ async function consultarReporte() {
             const tutorId = $('filtro-turno-tutor')?.value;
             textoBusqueda = $('filtro-turno-busqueda').value.trim();
             const seleccionadoId = $('filtro-turno-busqueda').dataset.valor;
-            const textoTrabajo = estado.usuario?.rol?.nombre === 'Administrador'
-                ? ''
-                : $('filtro-turno-trabajo')?.value.trim();
 
             const queryParams = {};
             if (seleccionadoId) queryParams.paciente_id = Number(seleccionadoId);
@@ -555,7 +650,6 @@ async function consultarReporte() {
             if (estadoId) queryParams.estado_id = parseInt(estadoId, 10);
             if (proId && !estado.esPro) queryParams.profesional_id = parseInt(proId, 10);
             if (tutorId) queryParams.tutor_id = parseInt(tutorId, 10);
-            if (textoTrabajo) queryParams.trabajo_sesion = textoTrabajo;
 
             // Renovar al aplicar/limpiar. Un reporte filtrado nunca es el catálogo.
             pacientesTurnosCache = null;
@@ -850,18 +944,13 @@ function renderizarTabla() {
     contenedorTabla.classList.remove('d-none');
 
     if (estado.tipo === 'turnos') {
-        const columnaClinica = estado.esPro
-            ? html`<th scope="col">Trabajo de Sesión</th>`
-            : html`<th scope="col">Evolución</th>`;
-
         renderizar(thead, html`
             <tr>
                 <th scope="col" style="width: 170px;">Fecha y Hora</th>
                 <th scope="col">Paciente</th>
                 <th scope="col">Profesional</th>
                 <th scope="col" style="width: 140px;">Estado</th>
-                ${columnaClinica}
-                <th scope="col" class="d-print-none text-end" style="width: 120px;">Acciones</th>
+                <th scope="col" class="d-print-none text-end" style="width: 130px;">Acciones</th>
             </tr>
         `);
 
@@ -871,20 +960,6 @@ function renderizarTabla() {
             const chipClase = obtenerClaseChipTurno(t.estado?.id);
             const chipIcono = obtenerIconoTurno(t.estado?.id);
             const esRealizado = t.estado?.id === 4;
-
-            let trabajoTexto;
-            if (estado.esPro) {
-                trabajoTexto = t.trabajo_sesion
-                    ? html`<div class="text-truncate" style="max-width: 260px;" title="${t.trabajo_sesion}">${t.trabajo_sesion}</div>`
-                    : esRealizado
-                        ? html`<span class="text-muted small fst-italic">Sesión registrada</span>`
-                        : html`<span class="text-muted small">—</span>`;
-            } else {
-                // Vista de Administrador: confidencialidad por secreto profesional
-                trabajoTexto = esRealizado
-                    ? html`<span class="badge bg-light text-secondary border">Sesión registrada</span>`
-                    : html`<span class="text-muted small">—</span>`;
-            }
 
             const botonAccion = esRealizado
                 ? html`
@@ -912,7 +987,6 @@ function renderizarTabla() {
                             ${icono(chipIcono)}${t.estado?.nombre || '—'}
                         </span>
                     </td>
-                    <td>${trabajoTexto}</td>
                     <td class="d-print-none text-end">${botonAccion}</td>
                 </tr>
             `;
@@ -1099,10 +1173,6 @@ function actualizarMembreteImpresion() {
         resumen += ` | Búsqueda: ${campoBusqueda.value.trim()}`;
         if (campoBusqueda.dataset.valor) resumen += ` (ID ${campoBusqueda.dataset.valor})`;
     }
-    if (estado.tipo === 'turnos' && estado.usuario?.rol?.nombre !== 'Administrador') {
-        const trabajo = $('filtro-turno-trabajo')?.value.trim();
-        if (trabajo) resumen += ` | Trabajo de Sesión: ${trabajo}`;
-    }
 
     const periodoEl = $('print-periodo');
     if (periodoEl) periodoEl.textContent = periodoTexto;
@@ -1133,23 +1203,16 @@ function exportarCSV(tipo, resultados) {
     const nombreArchivo = `EduGes_Reporte_${tipo}_${hoyISO()}.csv`;
 
     if (tipo === 'turnos') {
-        const encabezado = estado.esPro
-            ? ['ID', 'Fecha', 'Hora', 'Paciente', 'Profesional', 'Estado', 'Trabajo de Sesión']
-            : ['ID', 'Fecha', 'Hora', 'Paciente', 'Profesional', 'Estado'];
-        filas.push(encabezado);
+        filas.push(['ID', 'Fecha', 'Hora', 'Paciente', 'Profesional', 'Estado']);
         resultados.forEach((t) => {
-            const fila = [
+            filas.push([
                 t.id,
                 t.fecha,
                 t.hora ? String(t.hora).slice(0, 5) : '',
                 `${t.paciente?.apellido || ''}, ${t.paciente?.nombre || ''}`,
                 `${t.profesional?.apellido || ''}, ${t.profesional?.nombre || ''}`,
                 t.estado?.nombre || '',
-            ];
-            if (estado.esPro) {
-                fila.push(t.trabajo_sesion || '');
-            }
-            filas.push(fila);
+            ]);
         });
     } else if (tipo === 'pacientes') {
         filas.push(['ID', 'Apellido', 'Nombre', 'DNI', 'Fecha Alta', 'Profesionales con asignación vigente', 'Fecha Nacimiento', 'Obra Social', 'Nro Afiliado', 'CUD Vencimiento', 'Estado']);

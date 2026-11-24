@@ -173,6 +173,9 @@ export const turnos = {
     // No borra: lo pasa a Cancelado
     cancelar: (id) => cambiarTurnos(() => api.delete(`/turnos/${id}/`)),
 
+    // Cancela varios turnos elegidos de forma atómica (TODO O NADA)
+    cancelarMultiple: (turnoIds) => cambiarTurnos(() => api.post('/turnos/cancelar-multiple/', { turno_ids: turnoIds })),
+
     // Cambios permitidos (los valida la API): Pendiente → Confirmado; Confirmado → Ausente
     // (desde la hora del turno) o Realizado (pasados los 40 minutos de duración); Ausente → Realizado.
     // Ausente y Realizado: solo el profesional del turno o el SuperAdministrador.

@@ -240,6 +240,8 @@ class SeguridadCSRFTests(unittest.TestCase):
             ('patch', f'/api/pacientes/{pac}/', {'direccion': 'Domicilio actualizado'}, 'B'),
             ('post', f'/api/tutores/relaciones/{self.principal.pk}/reemplazar-principal/',
              {'nueva_relacion_id': self.relacion.pk}, 'B'),
+            ('post', '/api/turnos/cancelar-multiple/',
+             {'turno_ids': [self.turno.pk]}, 'super'),
         ]
 
     def test_inventario_de_24_operaciones(self):
@@ -396,8 +398,8 @@ def prueba_con_csrf(indice):
     return probar
 
 
-# 24 operaciones, cada una con cuatro rechazos CSRF y una escritura autorizada.
-for indice in range(24):
+# 25 operaciones, cada una con cuatro rechazos CSRF y una escritura autorizada.
+for indice in range(25):
     setattr(SeguridadCSRFTests, f'test_ruta_{indice + 1:02d}_rechazos', prueba_sin_csrf(indice))
     setattr(SeguridadCSRFTests, f'test_ruta_{indice + 1:02d}_autorizada', prueba_con_csrf(indice))
 

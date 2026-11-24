@@ -7,6 +7,8 @@ from profesionales.models.profesional_model import Profesional
 
 
 class OperacionesTurnoMixin:
+    MAX_CANCELACION_MULTIPLE = 100
+
     @classmethod
     @transaction.atomic
     def crear_turno(
@@ -371,3 +373,112 @@ class OperacionesTurnoMixin:
         turno.save(update_fields=['estado'])
 
         return turno
+
+    @classmethod
+    @transaction.atomic
+    def cancelar_turnos_multiple(
+        cls,
+        *,
+        turno_ids,
+        usuario,
+    ):
+        if not isinstance(turno_ids, list) or not turno_ids:
+            raise serializers.ValidationError({
+                'turno_ids': 'Debés indicar al menos un turno para cancelar.'
+            })
+
+        if len(turno_ids) > cls.MAX_CANCELACION_MULTIPLE:
+            raise serializers.ValidationError({
+                'turno_ids': (
+                    f'Podés cancelar hasta {cls.MAX_CANCELACION_MULTIPLE} '
+                    f'turnos por operación.'
+                )
+            })
+
+        ids_limpios = []
+        for turno_id in turno_ids:
+            if isinstance(turno_id, bool) or not isinstance(turno_id, int) or turno_id < 1:
+                raise serializers.ValidationError({
+                    'turno_ids': 'Cada identificador de turno debe ser un entero positivo.'
+                })
+            ids_limpios.append(turno_id)
+
+        if len(ids_limpios) != len(set(ids_limpios)):
+            raise serializers.ValidationError({
+                'turno_ids': 'La selección contiene turnos duplicados.'
+            })
+
+        nombre_rol = cls.obtener_rol_autorizado(usuario)
+        ids_ordenados = sorted(ids_limpios)
+
+        turnos = list(
+            Turno.objects
+            .select_for_update(of=('self',))
+            .select_related(
+                'estado',
+                'profesional__estado_profesional',
+                'paciente__estado',
+            )
+            .filter(pk__in=ids_ordenados)
+            .order_by('pk')
+        )
+
+        if len(turnos) != len(ids_ordenados):
+            raise serializers.ValidationError({
+                'turno_ids': (
+                    'Uno o más turnos seleccionados no existen. '
+                    'No se canceló ningún turno.'
+                )
+            })
+
+        estado_cancelado = cls.obtener_estado_cancelado()
+
+        for turno in turnos:
+            try:
+                cls.validar_acceso_turno(
+                    turno=turno,
+                    usuario=usuario,
+                    nombre_rol=nombre_rol,
+                )
+                cls.validar_turno_editable(turno)
+                cls.validar_estado_con_sesion(turno, 'Cancelado')
+                cls.validar_original_no_iniciado(turno)
+            except serializers.ValidationError as exc:
+                motivo = cls._formatear_error_validacion(exc.detail)
+                raise serializers.ValidationError({
+                    'detail': (
+                        f'No se canceló ningún turno. El turno del '
+                        f'{turno.fecha.strftime("%d/%m/%Y")} a las '
+                        f'{turno.hora.strftime("%H:%M")} hs no puede cancelarse: {motivo}'
+                    )
+                }) from exc
+
+        Turno.objects.filter(pk__in=ids_ordenados).update(
+            estado=estado_cancelado
+        )
+
+        return list(
+            Turno.objects
+            .filter(pk__in=ids_ordenados)
+            .select_related(
+                'estado',
+                'profesional',
+                'paciente',
+                'registro_sesion',
+            )
+            .order_by('fecha', 'hora', 'pk')
+        )
+
+    @staticmethod
+    def _formatear_error_validacion(detalle):
+        if isinstance(detalle, dict):
+            mensajes = []
+            for valor in detalle.values():
+                if isinstance(valor, (list, tuple)):
+                    mensajes.extend(str(item) for item in valor)
+                else:
+                    mensajes.append(str(valor))
+            return ' '.join(mensajes)
+        if isinstance(detalle, (list, tuple)):
+            return ' '.join(str(item) for item in detalle)
+        return str(detalle)

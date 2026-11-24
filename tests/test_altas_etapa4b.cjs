@@ -244,9 +244,9 @@ test('H20: copia 225, rechaza 226 y permite domicilio independiente sin truncar'
     }
 });
 
-test('H02 CUD: alta obligatoria, limites, fechas y vencidos',async()=>{
+test('H02 CUD: alta opcional, pares coherentes, limites, fechas y vencidos',async()=>{
     for(const [numero,fecha,ok] of [
-        ['','',false],['   ','',false],['A','',false],['','2027-01-01',false],['   ','2027-01-01',false],
+        ['','',true],['   ','',true],['A','',false],['','2027-01-01',false],['   ','2027-01-01',false],
         ['A'.repeat(21),'2027-01-01',false],['A','2027-02-30',false],
         ['A'.repeat(20),'2027-01-01',true],['CUD-VENC','2020-01-01',true]
     ]) {
@@ -255,11 +255,15 @@ test('H02 CUD: alta obligatoria, limites, fechas y vencidos',async()=>{
         if(!ok) {
             const camposError = e.errors.at(-1)?.erroresDeCampo ?? {};
             assert.ok(camposError.cud_numero || camposError.cud_vencimiento);
-            if (!numero.trim()) assert.equal(camposError.cud_numero[0], 'Ingresá el número de CUD.');
-            if (!fecha) assert.equal(camposError.cud_vencimiento[0], 'Ingresá la fecha de vencimiento del CUD.');
+            if ((numero.trim() && !fecha) || (!numero.trim() && fecha)) {
+                assert.equal(
+                    (camposError.cud_numero || camposError.cud_vencimiento)[0],
+                    'Completá número y vencimiento del CUD juntos.'
+                );
+            }
         } else {
-            assert.equal(e.calls[0].cud_numero,numero.trim());
-            assert.equal(e.calls[0].cud_vencimiento,fecha);
+            assert.equal(e.calls[0].cud_numero,numero.trim()||null);
+            assert.equal(e.calls[0].cud_vencimiento,fecha||null);
         }
     }
     const e=entorno();e.form.elements.cud_numero.value='CUD-001';e.form.elements.cud_vencimiento.value='';
@@ -269,9 +273,9 @@ test('H02 CUD: alta obligatoria, limites, fechas y vencidos',async()=>{
     const html=fs.readFileSync('SistemaEduGes/Frontend/templates/componentes/modal_paciente.html','utf8');
     const numInput=html.match(/<input[^>]*id="pac-cud-numero"[^>]*>/)[0];
     const fecInput=html.match(/<input[^>]*id="pac-cud-vencimiento"[^>]*>/)[0];
-    assert.match(numInput,/\brequired\b/);assert.match(numInput,/maxlength="20"/);
-    assert.match(fecInput,/\brequired\b/);
-    assert.match(html,/N?mero de CUD \*/);assert.match(html,/Vencimiento del CUD \*/);
+    assert.doesNotMatch(numInput,/\brequired\b/);assert.match(numInput,/maxlength="20"/);
+    assert.doesNotMatch(fecInput,/\brequired\b/);
+    assert.doesNotMatch(html,/Número de CUD \*/);assert.doesNotMatch(html,/Vencimiento del CUD \*/);
 });
 test('H14 H19: alta integral preserva nombres y rechaza espacios en ambos DNI',async()=>{
     const e=entorno();await new Promise(r=>setImmediate(r));

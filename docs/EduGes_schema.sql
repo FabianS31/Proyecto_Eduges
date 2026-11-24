@@ -239,7 +239,7 @@ CREATE TABLE public.pacientes (
     "DNI" character varying(20) CONSTRAINT pacientes_dni_not_null NOT NULL,
     "FechaNacimiento" date CONSTRAINT pacientes_fechanacimiento_not_null NOT NULL,
     "Direccion" character varying(255) NOT NULL,
-    "CUD_Vencimiento" date CONSTRAINT pacientes_cud_vencimiento_not_null NOT NULL,
+    "CUD_Vencimiento" date,
     "ID_ObraSocial" integer CONSTRAINT pacientes_id_obrasocial_not_null NOT NULL,
     "ID_EstadoPaciente" integer CONSTRAINT pacientes_id_estadopaciente_not_null NOT NULL,
     "Consentimiento" boolean NOT NULL,

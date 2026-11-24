@@ -57,7 +57,18 @@ function entorno() {
             querySelectorAll: (selector) => selector.includes('tipo_reporte') ? radios : [],
             addEventListener() {}, body: crear(), activeElement: null,
         },
-        window: { addEventListener() {}, print() { contexto.impresiones++; } },
+        window: {
+            eventos: {},
+            addEventListener(nombre, fn, opciones = {}) {
+                (this.eventos[nombre] ??= []).push({ fn, once: Boolean(opciones?.once) });
+            },
+            emitir(nombre, evento = {}) {
+                const pendientes = this.eventos[nombre] || [];
+                this.eventos[nombre] = pendientes.filter((item) => !item.once);
+                for (const item of pendientes) item.fn(evento);
+            },
+            print() { contexto.impresiones++; },
+        },
         impresiones: 0, descargas: [], avisos: [],
         Blob: class { constructor(partes) { contexto.descargas.push(partes.join('')); } },
         URL: { createObjectURL: () => 'blob:ficticio', revokeObjectURL() {} },
@@ -563,39 +574,393 @@ test('Impresión refleja inactivos, fechas de alta y búsqueda', async () => {
     assert.doesNotMatch(e.nodo('print-periodo').textContent, /Nómina activa/);
 });
 
-test('Trabajo de sesión usa respuesta del servidor y respeta Administrador', async () => {
-    const e = reportesEntorno();
-    e.c.estadoPrueba.usuario = { rol: { nombre: 'Profesional' } };
-    e.c.estadoPrueba.esPro = true;
-    e.nodo('filtro-turno-trabajo').value = 'ATENCION, memoria';
-    e.c.reportes.turnos = async params => {
-        assert.equal(params.trabajo_sesion, 'ATENCION, memoria');
-        return { total: 1, resultados: [{ ...turno(1), trabajo_sesion: 'Memoria y atención sostenida' }] };
-    };
-    await e.c.consultarReporte();
-    assert.equal(e.c.estadoPrueba.resultados.length, 1);
-    assert.match(e.nodo('print-criterios').textContent, /Trabajo de Sesión: ATENCION, memoria/);
-    e.c.estadoPrueba.usuario.rol.nombre = 'Administrador';
-    e.c.reportes.turnos = async params => {
-        assert.equal(params.trabajo_sesion, undefined);
-        return { total: 0, resultados: [] };
-    };
-    await e.c.consultarReporte();
-    assert.doesNotMatch(e.nodo('print-criterios').textContent, /Trabajo de Sesión/);
+test('Etapa 1: reportes.html elimina filtro trabajo_sesion y alinea grilla e impresión', () => {
+    const template = fs.readFileSync(path.join(base, '../../templates/reportes.html'), 'utf8');
+    assert.doesNotMatch(template, /id="campo-turno-trabajo"/);
+    assert.doesNotMatch(template, /id="filtro-turno-trabajo"/);
+    assert.doesNotMatch(template, /name="trabajo_sesion"/);
+    assert.doesNotMatch(template, /#campo-turno-trabajo/);
+    assert.match(template, /#filtros-reporte\[data-tipo="turnos"\] #campo-turno-profesional\[hidden\] ~ #campo-turno-tutor \{[\s\S]*?grid-column:\s*span 2;/);
+
+    const bloquePrint = template.match(/#filtros-reporte\[data-tipo="turnos"\] ~ \.eg-card th:nth-child[\s\S]*?(?=#filtros-reporte\[data-tipo="profesionales"\])/)?.[0] || '';
+    const anchos = [...bloquePrint.matchAll(/th:nth-child\((\d+)\)\s*\{\s*width:\s*(\d+)%/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    assert.deepEqual(anchos.map(([col]) => col), [1, 2, 3, 4]);
+    assert.equal(anchos.reduce((s, [, pct]) => s + pct, 0), 100);
 });
 
+for (const rol of ['Profesional', 'Administrador', 'SuperAdministrador']) {
+    test(`Etapa 1 (${rol}): sin filtro ni columna clínica/Evolución y CSV unificado`, async () => {
+        const e = reportesEntorno();
+        const rolesId = { Administrador: 1, Profesional: 2, SuperAdministrador: 3 };
+        e.c.estadoPrueba.usuario = { id: 1, usuario: 'demo', rol: { id: rolesId[rol], nombre: rol }, profesional: rol === 'Profesional' ? { id: 7 } : null, permisos: [] };
+        e.c.estadoPrueba.esPro = rol === 'Profesional';
+        e.c.configurarPermisosYRoles();
 
-test('H15: Trabajo de 199 y 200 se consulta; 201 se bloquea sin truncar', async () => {
-    for (const n of [199,200,201]) {
-        const e=reportesEntorno();let llamadas=0;
-        e.c.estadoPrueba.usuario={rol:{nombre:'SuperAdministrador'}};
-        e.nodo('filtro-turno-trabajo').value='x'.repeat(n);
-        e.c.reportes.turnos=async filtros=>{llamadas++;assert.equal(filtros.trabajo_sesion.length,n);return {total:0,resultados:[]};};
+        const fila = {
+            ...turno(15),
+            estado: { id: 4, nombre: 'Realizado' },
+            trabajo_sesion: 'Trabajo clínico confidencial',
+            nota_sesion: 'Nota privada',
+            diagnostico: 'Diagnóstico reservado',
+        };
+        let paramsRecibidos = null;
+        e.c.reportes.turnos = async (params) => {
+            paramsRecibidos = params;
+            return { total: 1, resultados: [fila] };
+        };
+
         await e.c.consultarReporte();
-        assert.equal(llamadas,n<=200?1:0);
-        assert.equal(e.nodo('filtro-turno-trabajo').value.length,n);
-        if(n>200) assert.ok(e.c.avisos.some(x=>String(x).includes('200')));
+        assert.equal(paramsRecibidos.trabajo_sesion, undefined);
+
+        const thead = e.nodo('reporte-thead').innerHTML;
+        const thMatches = [...thead.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)];
+        assert.equal(thMatches.length, 5);
+        assert.equal(thMatches.filter((m) => !m[0].includes('d-print-none')).length, 4);
+        assert.match(thMatches[4][0], /d-print-none/);
+        assert.doesNotMatch(thead, /Trabajo de Sesión|Evolución/);
+        assert.match(thead, /Fecha y Hora[\s\S]*Paciente[\s\S]*Profesional[\s\S]*Estado[\s\S]*Acciones/);
+
+        const tbody = e.nodo('reporte-cuerpo').innerHTML;
+        const tdMatches = [...tbody.matchAll(/<td\b[^>]*>/g)];
+        assert.equal(tdMatches.length, 5);
+        assert.doesNotMatch(tbody, /Trabajo clínico confidencial|Nota privada|Sesión registrada|text-truncate/);
+        assert.match(tbody, new RegExp(rol === 'Profesional' ? 'Ver notas' : 'Ver sesión'));
+
+        await e.nodo('btn-exportar-csv').emitir('click');
+        const lineas = e.c.descargas[0].replace(/^\uFEFF/, '').split('\r\n');
+        assert.equal(lineas.length, 2);
+        assert.equal(lineas[0], '"ID";"Fecha";"Hora";"Paciente";"Profesional";"Estado"');
+        assert.doesNotMatch(e.c.descargas[0], /Trabajo de Sesión|Trabajo clínico confidencial|Nota privada|Diagnóstico reservado/);
+
+        await e.nodo('btn-imprimir').emitir('click');
+        assert.equal(e.c.impresiones, 1);
+        assert.doesNotMatch(e.nodo('print-criterios').textContent, /Trabajo de Sesión/);
+    });
+}
+
+test('Etapa 1: botón Ver notas / Ver sesión sigue funcionando sin modificar datos de la tabla', async () => {
+    for (const rol of ['Profesional', 'Administrador']) {
+        const e = reportesEntorno();
+        e.c.estadoPrueba.usuario = { id: 1, usuario: 'demo', rol: { id: rol === 'Profesional' ? 2 : 1, nombre: rol }, profesional: rol === 'Profesional' ? { id: 7 } : null, permisos: [] };
+        e.c.estadoPrueba.esPro = rol === 'Profesional';
+        let modalMostrado = 0;
+        e.c.window.bootstrap = { Modal: { getOrCreateInstance: () => ({ show: () => { modalMostrado++; } }) } };
+        e.c.sesiones = {
+            obtener: async (id) => {
+                assert.equal(String(id), '44');
+                return rol === 'Profesional'
+                    ? { diagnostico: 'Diag Clínico', trabajo_sesion: 'Trabajo Privado', nota_sesion: 'Nota Secreta' }
+                    : { diagnostico: 'Diag Clínico' };
+            },
+        };
+        const t = { ...turno(44), estado: { id: 4, nombre: 'Realizado' } };
+        e.c.reportes.turnos = async () => ({ total: 1, resultados: [t] });
+        await e.c.consultarReporte();
+
+        await e.nodo('reporte-cuerpo').emitir('click', {
+            target: { closest: (sel) => (sel === '[data-accion="ver-sesion"]' ? { dataset: { turnoId: '44' } } : null) },
+        });
+        await new Promise(setImmediate);
+
+        assert.equal(modalMostrado, 1);
+        assert.equal(e.nodo('det-sesion-resultado').textContent, 'Diag Clínico');
+        assert.equal(Object.hasOwn(t, 'trabajo_sesion'), false);
+        if (rol === 'Profesional') {
+            assert.equal(e.nodo('det-sesion-trabajo').textContent, 'Trabajo Privado');
+            assert.equal(e.nodo('det-sesion-nota-especial').textContent, 'Nota Secreta');
+            assert.equal(e.nodo('det-sesion-aviso-admin').classList.contains('d-none'), true);
+        } else {
+            assert.equal(e.nodo('det-sesion-seccion-trabajo').classList.contains('d-none'), true);
+            assert.equal(e.nodo('det-sesion-seccion-clinica').classList.contains('d-none'), true);
+            assert.equal(e.nodo('det-sesion-aviso-admin').classList.contains('d-none'), false);
+        }
     }
-    const html=fs.readFileSync(path.join(base,'../../templates/reportes.html'),'utf8');
-    assert.match(html,/<input[^>]*name="trabajo_sesion"[^>]*maxlength="200"/);
+});
+
+test('Etapa 1: cambio entre tipos de reporte y limpieza de filtros sin errores ni regresiones', async () => {
+    const e = reportesEntorno();
+    e.c.estadoPrueba.usuario = { id: 1, usuario: 'eduges', rol: { id: 3, nombre: 'SuperAdministrador' }, profesional: null, permisos: [] };
+    e.c.reportes.turnos = async () => ({ total: 1, resultados: [turno(1)] });
+    e.c.reportes.pacientes = async () => ({
+        total: 1,
+        resultados: [{ id: 2, nombre: 'Ana', apellido: 'Ficticia', dni: '12345678', estado: { id: 1, nombre: 'Activo' }, profesionales_asignados: [] }],
+    });
+    e.c.reportes.profesionales = async () => ({
+        total: 1,
+        resultados: [{ id: 3, nombre: 'Luis', apellido: 'Prueba', dni: '22334455', matricula: 'MP-1', estado_profesional: { id: 1, nombre: 'Activo' } }],
+    });
+
+    await e.nodo('tab-pacientes').emitir('change', { target: e.nodo('tab-pacientes') });
+    assert.equal(e.c.estadoPrueba.tipo, 'pacientes');
+    assert.equal(e.nodo('filtros-reporte').dataset.tipo, 'pacientes');
+    assert.match(e.nodo('reporte-cuerpo').innerHTML, /Ficticia, Ana/);
+
+    await e.nodo('tab-profesionales').emitir('change', { target: e.nodo('tab-profesionales') });
+    assert.equal(e.c.estadoPrueba.tipo, 'profesionales');
+    assert.match(e.nodo('reporte-cuerpo').innerHTML, /Prueba, Luis/);
+
+    await e.nodo('tab-turnos').emitir('change', { target: e.nodo('tab-turnos') });
+    assert.equal(e.c.estadoPrueba.tipo, 'turnos');
+    await e.nodo('btn-limpiar-filtros').emitir('click');
+    assert.equal(e.c.estadoPrueba.resultadosVigentes, true);
+    assert.equal(e.c.avisos.length, 0);
+});
+test('Etapa 2: reportes.html incluye botón y contenedor independiente de impresión de sesión clínica', () => {
+    const template = fs.readFileSync(path.join(base, '../../templates/reportes.html'), 'utf8');
+    assert.match(template, /id="btn-imprimir-detalle-sesion"[^>]*disabled/);
+    assert.match(template, /Imprimir \/ Guardar en PDF/);
+    assert.match(template, /id="sesion-detalle-print"[^>]*class="[^"]*d-none/);
+    assert.match(template, /EduGes — Detalle de Sesión Clínica/);
+    for (const id of [
+        'print-sesion-paciente',
+        'print-sesion-fecha-hora',
+        'print-sesion-profesional',
+        'print-sesion-estado',
+        'print-sesion-fecha-emision',
+        'print-sesion-diagnostico',
+        'print-sesion-trabajo',
+        'print-sesion-nota',
+        'print-sesion-seccion-trabajo',
+        'print-sesion-seccion-nota',
+    ]) {
+        assert.match(template, new RegExp(`id="${id}"`));
+    }
+    assert.match(template, /body\.eg-print-sesion-modal[\s\S]*#sesion-detalle-print[\s\S]*display:\s*block\s*!important/);
+    assert.match(template, /body\.eg-print-sesion-modal[\s\S]*\.modal-backdrop[\s\S]*display:\s*none\s*!important/);
+});
+
+const ROLES_AUTH_ME = {
+    Administrador: { id: 1, nombre: 'Administrador' },
+    Profesional: { id: 2, nombre: 'Profesional' },
+    SuperAdministrador: { id: 3, nombre: 'SuperAdministrador' },
+};
+
+function prepararDetalleEntorno(rol) {
+    const e = reportesEntorno();
+    e.c.estadoPrueba.usuario = {
+        id: 1,
+        usuario: `usuario_${rol.toLowerCase()}`,
+        rol: ROLES_AUTH_ME[rol],
+        profesional: rol === 'Profesional' ? { id: 7, nombre: 'Luis', apellido: 'Prueba' } : null,
+        permisos: ['turnos.ver', 'reportes.ver'],
+    };
+    assert.equal(Object.hasOwn(e.c.estadoPrueba.usuario, 'is_superuser'), false);
+    e.c.estadoPrueba.esPro = rol === 'Profesional';
+    e.c.window.bootstrap = { Modal: { getOrCreateInstance: () => ({ show() {}, hide() {} }) } };
+    return e;
+}
+
+test('Etapa 2: Profesional autor imprime diagnóstico, trabajo y nota con texto seguro y estado real', async () => {
+    const e = prepararDetalleEntorno('Profesional');
+    const sesionCompleta = {
+        id: 10,
+        diagnostico: 'Diagnóstico <script>seguro</script>\nLínea 2',
+        trabajo_sesion: 'Actividades de atención sostenida',
+        nota_sesion: 'Nota clínica privada del autor',
+    };
+    e.c.sesiones = { obtener: async () => sesionCompleta };
+    e.c.reportes.turnos = async () => ({
+        total: 1,
+        resultados: [{
+            ...turno(10),
+            hora: '14:30:00',
+            estado: { id: 2, nombre: 'Confirmado' },
+        }],
+    });
+
+    await e.c.consultarReporte();
+    await e.c.abrirDetalleSesion(10);
+
+    const btn = e.nodo('btn-imprimir-detalle-sesion');
+    assert.equal(btn.disabled, false);
+    assert.equal(e.nodo('det-sesion-estado').textContent, 'Confirmado');
+    assert.equal(e.nodo('print-sesion-estado').textContent, 'Confirmado');
+    assert.equal(e.nodo('print-sesion-paciente').textContent, 'Ficticia, Ana');
+    assert.equal(e.nodo('print-sesion-fecha-hora').textContent, '2026-11-10 · 14:30 hs');
+    assert.equal(e.nodo('print-sesion-profesional').textContent, 'Prueba, Luis');
+    assert.equal(e.nodo('print-sesion-diagnostico').textContent, sesionCompleta.diagnostico);
+    assert.equal(e.nodo('print-sesion-trabajo').textContent, sesionCompleta.trabajo_sesion);
+    assert.equal(e.nodo('print-sesion-nota').textContent, sesionCompleta.nota_sesion);
+    assert.equal(e.nodo('print-sesion-diagnostico').innerHTML, '');
+    assert.equal(e.nodo('print-sesion-seccion-trabajo').classList.contains('d-none'), false);
+    assert.equal(e.nodo('print-sesion-seccion-nota').classList.contains('d-none'), false);
+
+    let claseDurantePrint = false;
+    const printOrig = e.c.window.print;
+    e.c.window.print = () => {
+        claseDurantePrint = e.c.document.body.classList.contains('eg-print-sesion-modal');
+        printOrig();
+    };
+    await btn.emitir('click');
+    assert.equal(e.c.impresiones, 1);
+    assert.equal(claseDurantePrint, true);
+    assert.equal(e.c.document.body.classList.contains('eg-print-sesion-modal'), true);
+
+    e.c.window.emitir('afterprint');
+    assert.equal(e.c.document.body.classList.contains('eg-print-sesion-modal'), false);
+    assert.equal(e.nodo('print-sesion-trabajo').textContent, sesionCompleta.trabajo_sesion);
+});
+
+test('Etapa 2: SuperAdministrador (rol real de /api/auth/me/) imprime los campos autorizados por la API', async () => {
+    const e = prepararDetalleEntorno('SuperAdministrador');
+    e.c.sesiones = {
+        obtener: async () => ({
+            id: 21,
+            diagnostico: 'Diagnóstico SuperAdmin',
+            trabajo_sesion: 'Trabajo autorizado por API',
+            nota_sesion: 'Nota clínica autorizada por API',
+        }),
+    };
+    e.c.reportes.turnos = async () => ({
+        total: 2,
+        resultados: [
+            { ...turno(21), estado: { id: 4, nombre: 'Realizado' } },
+            { ...turno(22), estado: { id: 4, nombre: 'Realizado' } },
+        ],
+    });
+    await e.c.consultarReporte();
+    await e.c.abrirDetalleSesion(21);
+
+    assert.equal(e.nodo('btn-imprimir-detalle-sesion').disabled, false);
+    assert.equal(e.nodo('det-sesion-aviso-admin').classList.contains('d-none'), true);
+    assert.equal(e.nodo('print-sesion-diagnostico').textContent, 'Diagnóstico SuperAdmin');
+    assert.equal(e.nodo('print-sesion-trabajo').textContent, 'Trabajo autorizado por API');
+    assert.equal(e.nodo('print-sesion-nota').textContent, 'Nota clínica autorizada por API');
+    assert.equal(e.nodo('print-sesion-seccion-trabajo').classList.contains('d-none'), false);
+    assert.equal(e.nodo('print-sesion-seccion-nota').classList.contains('d-none'), false);
+    await e.nodo('btn-imprimir-detalle-sesion').emitir('click');
+    assert.equal(e.c.impresiones, 1);
+
+    // Respuesta parcial de la API: nunca fabrica campos omitidos
+    e.c.sesiones = { obtener: async () => ({ id: 22, diagnostico: 'Solo Diag', trabajo_sesion: 'Trabajo 22' }) };
+    await e.c.abrirDetalleSesion(22);
+    assert.equal(e.nodo('print-sesion-seccion-trabajo').classList.contains('d-none'), false);
+    assert.equal(e.nodo('print-sesion-seccion-nota').classList.contains('d-none'), true);
+    assert.equal(e.nodo('det-sesion-seccion-clinica').classList.contains('d-none'), true);
+    assert.equal(e.nodo('print-sesion-nota').textContent, '');
+});
+
+test('Etapa 2: Administrador imprime solo Diagnóstico aunque lleguen campos privados', async () => {
+    const e = prepararDetalleEntorno('Administrador');
+    e.c.sesiones = {
+        obtener: async () => ({
+            id: 30,
+            diagnostico: 'Diagnóstico visible para Admin',
+            trabajo_sesion: 'SECRETO NO VISIBLE',
+            nota_sesion: 'NOTA NO VISIBLE',
+        }),
+    };
+    e.c.reportes.turnos = async () => ({ total: 1, resultados: [{ ...turno(30), estado: { id: 4, nombre: 'Realizado' } }] });
+    await e.c.consultarReporte();
+    await e.c.abrirDetalleSesion(30);
+
+    assert.equal(e.nodo('btn-imprimir-detalle-sesion').disabled, false);
+    assert.equal(e.nodo('print-sesion-diagnostico').textContent, 'Diagnóstico visible para Admin');
+    assert.equal(e.nodo('det-sesion-aviso-admin').classList.contains('d-none'), false);
+    for (const id of ['det-sesion-seccion-trabajo', 'det-sesion-seccion-clinica', 'print-sesion-seccion-trabajo', 'print-sesion-seccion-nota']) {
+        assert.equal(e.nodo(id).classList.contains('d-none'), true);
+    }
+    for (const id of ['det-sesion-trabajo', 'det-sesion-nota-especial', 'print-sesion-trabajo', 'print-sesion-nota']) {
+        assert.equal(e.nodo(id).textContent, '');
+    }
+    await e.nodo('btn-imprimir-detalle-sesion').emitir('click');
+    assert.equal(e.c.impresiones, 1);
+});
+
+test('Etapa 2: Profesional con historial ajeno restringido no ve ni imprime trabajo/nota y limpia datos residuales', async () => {
+    const e = prepararDetalleEntorno('Profesional');
+    e.c.reportes.turnos = async () => ({
+        total: 2,
+        resultados: [
+            { ...turno(41), estado: { id: 4, nombre: 'Realizado' } },
+            { ...turno(42), estado: { id: 4, nombre: 'Realizado' } },
+        ],
+    });
+    await e.c.consultarReporte();
+
+    // 1. Sesión propia completa
+    e.c.sesiones = {
+        obtener: async () => ({
+            id: 41,
+            diagnostico: 'Diag Propio',
+            trabajo_sesion: 'Trabajo Confidencial Propio',
+            nota_sesion: 'Nota Confidencial Propia',
+        }),
+    };
+    await e.c.abrirDetalleSesion(41);
+    assert.equal(e.nodo('print-sesion-trabajo').textContent, 'Trabajo Confidencial Propio');
+    assert.equal(e.nodo('print-sesion-nota').textContent, 'Nota Confidencial Propia');
+
+    // 2. Cambio a sesión histórica ajena (API devuelve solo diagnostico)
+    const pendiente = diferida();
+    e.c.sesiones = { obtener: async () => pendiente.promise };
+    const cargaAjena = e.c.abrirDetalleSesion(42);
+    // Durante la carga: botón deshabilitado y cero datos previos
+    assert.equal(e.nodo('btn-imprimir-detalle-sesion').disabled, true);
+    assert.equal(e.nodo('det-sesion-trabajo').textContent, '');
+    assert.equal(e.nodo('print-sesion-trabajo').textContent, '');
+    assert.equal(e.nodo('print-sesion-nota').textContent, '');
+
+    pendiente.resolve({ id: 42, diagnostico: 'Diag Histórico Compartido' });
+    await cargaAjena;
+
+    assert.equal(e.nodo('btn-imprimir-detalle-sesion').disabled, false);
+    assert.equal(e.nodo('det-sesion-resultado').textContent, 'Diag Histórico Compartido');
+    assert.equal(e.nodo('print-sesion-diagnostico').textContent, 'Diag Histórico Compartido');
+    for (const id of ['det-sesion-seccion-trabajo', 'det-sesion-seccion-clinica', 'det-sesion-aviso-admin', 'print-sesion-seccion-trabajo', 'print-sesion-seccion-nota']) {
+        assert.equal(e.nodo(id).classList.contains('d-none'), true);
+    }
+    for (const id of ['det-sesion-trabajo', 'det-sesion-nota-especial', 'print-sesion-trabajo', 'print-sesion-nota']) {
+        assert.equal(e.nodo(id).textContent, '');
+    }
+
+    // 3. Cierre y reapertura limpian todo
+    await e.nodo('modal-detalle-sesion-reporte').emitir('hidden.bs.modal');
+    assert.equal(e.nodo('btn-imprimir-detalle-sesion').disabled, true);
+    assert.equal(e.nodo('print-sesion-diagnostico').textContent, '');
+    await e.nodo('btn-imprimir-detalle-sesion').emitir('click');
+    assert.equal(e.c.impresiones, 0);
+});
+
+test('Etapa 2: errores 403/404 deshabilitan impresión, limpian rastros y no interfieren con impresión general', async () => {
+    const e = prepararDetalleEntorno('Profesional');
+    e.c.reportes.turnos = async () => ({
+        total: 2,
+        resultados: [
+            { ...turno(51), estado: { id: 4, nombre: 'Realizado' } },
+            { ...turno(52), estado: { id: 4, nombre: 'Realizado' } },
+        ],
+    });
+    await e.c.consultarReporte();
+
+    e.c.sesiones = {
+        obtener: async () => ({ id: 51, diagnostico: 'Diag 51', trabajo_sesion: 'Trabajo 51', nota_sesion: 'Nota 51' }),
+    };
+    await e.c.abrirDetalleSesion(51);
+    await e.nodo('btn-imprimir-detalle-sesion').emitir('click');
+    assert.equal(e.c.impresiones, 1);
+    assert.equal(e.c.document.body.classList.contains('eg-print-sesion-modal'), true);
+
+    for (const status of [403, 404]) {
+        e.c.sesiones = {
+            obtener: async () => {
+                const err = new Error('Denegado');
+                err.status = status;
+                throw err;
+            },
+        };
+        await e.c.abrirDetalleSesion(52);
+        assert.equal(e.nodo('btn-imprimir-detalle-sesion').disabled, true);
+        assert.equal(e.nodo('det-sesion-error').classList.contains('d-none'), false);
+        for (const id of ['print-sesion-diagnostico', 'print-sesion-trabajo', 'print-sesion-nota', 'det-sesion-trabajo', 'det-sesion-nota-especial']) {
+            assert.equal(e.nodo(id).textContent, '');
+        }
+        await e.nodo('btn-imprimir-detalle-sesion').emitir('click');
+        assert.equal(e.c.impresiones, 1);
+    }
+
+    // Impresión general del reporte limpia eg-print-sesion-modal si quedó activa y funciona normalmente
+    await e.nodo('btn-imprimir').emitir('click');
+    assert.equal(e.c.document.body.classList.contains('eg-print-sesion-modal'), false);
+    assert.equal(e.c.impresiones, 2);
 });

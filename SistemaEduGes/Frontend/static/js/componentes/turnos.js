@@ -294,13 +294,19 @@ const puedeEditar = () => tienePermiso(usuarioActual, PERMISO.TURNOS_EDITAR);
 
 
 
+const esSuperAdministrador = (usuario = usuarioActual) => {
+    if (!usuario) return false;
+    const rolNombre = usuario.rol?.nombre ?? usuario.rol?.rol ?? usuario.rol ?? '';
+    return rolNombre === 'SuperAdministrador';
+};
+
 // Confirmar turnos: solo el Profesional responsable del turno o el SuperAdministrador
 
 const puedeConfirmarTurno = (turno) => {
 
     if (!usuarioActual) return false;
 
-    if (usuarioActual.is_superuser || usuarioActual.rol?.rol === 'SuperAdministrador') {
+    if (esSuperAdministrador(usuarioActual)) {
 
         return true;
 
@@ -486,9 +492,23 @@ const edadPaciente = (turno) => (turno.paciente?.fecha_nacimiento ? `${edad(turn
 
 //   esProxima: la próxima sesión del día (se resalta)
 
+export function esTurnoCancelable(turno, usuario = usuarioActual) {
+    if (!turno || !usuario) return false;
+    const tieneSesion = turno.diagnostico != null;
+    if (tieneSesion || !tienePermiso(usuario, PERMISO.TURNOS_EDITAR) || !estaActivo(turno) || !originalNoIniciado(turno)) {
+        return false;
+    }
+    if (esProfesional(usuario)) {
+        const idProUsuario = usuario.profesional?.id_profesional ?? usuario.profesional?.id;
+        const idProTurno = turno.profesional_id ?? turno.profesional?.id ?? turno.profesional?.id_profesional;
+        return Boolean(idProUsuario && idProTurno && Number(idProUsuario) === Number(idProTurno));
+    }
+    return true;
+}
+
 //   conDia: muestra el día ("Hoy", "Mañana", "lunes 19 de octubre") en listas de varios días
 
-export function itemTurno(turno, { conPaciente = true, conProfesional = false, conDia = false, esProxima = false } = {}) {
+export function itemTurno(turno, { conPaciente = true, conProfesional = false, conDia = false, esProxima = false, seleccionable = false, seleccionados = null, usuario = usuarioActual } = {}) {
 
     const paciente = nombrePaciente(turno, { apellidoPrimero: true });
 
@@ -512,9 +532,23 @@ export function itemTurno(turno, { conPaciente = true, conProfesional = false, c
 
     const acciones = accionesTurno(turno, descripcion);
 
+    const cancelable = seleccionable && esTurnoCancelable(turno, usuario);
+    const marcado = cancelable && Boolean(seleccionados?.has(turno.id_turno));
+
     return html`
 
-        <li class="eg-turno ${claseTurno(turno, { esProxima })}">
+        <li class="eg-turno ${claseTurno(turno, { esProxima })}${marcado ? ' is-selected' : ''}">
+
+            ${seleccionable && html`
+                <div class="eg-turno__check-wrap">
+                    <input type="checkbox" class="form-check-input eg-turno__check"
+                           data-seleccion-turno="${turno.id_turno}"
+                           ?checked="${marcado}"
+                           ?disabled="${!cancelable}"
+                           aria-label="${cancelable ? `Seleccionar para cancelar ${descripcion}` : `No se puede cancelar ${descripcion}`}"
+                           title="${cancelable ? 'Seleccionar para cancelar' : 'Este turno no se puede cancelar'}">
+                </div>`}
+
 
             <div class="eg-turno__time">
 
@@ -1509,7 +1543,7 @@ export function prepararTurnos({ usuario, alCambiar, focoTrasCambio = () => null
                 : (Array.isArray(resultado?.turnos) ? resultado.turnos : (resultado ? [resultado] : []));
             const totalCreados = listaCreados.length || turnoPendienteDeConfirmar.fechas.length;
 
-            const puedeAutoConfirmar = esProfesional(usuarioActual) || usuarioActual?.is_superuser;
+            const puedeAutoConfirmar = esProfesional(usuarioActual) || esSuperAdministrador(usuarioActual);
             if (puedeAutoConfirmar) {
                 for (const t of listaCreados) {
                     const id = t.id_turno ?? t.id;

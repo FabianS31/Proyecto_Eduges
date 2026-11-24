@@ -2,6 +2,7 @@
 from django.urls import path
 
 from APIs.turnos.views import (
+    TurnoCancelacionMultipleView,
     TurnoListView,
     TurnoDetailView,
     TurnoEstadoView,
@@ -23,5 +24,10 @@ urlpatterns = [
         '<int:turno_id>/estado/',
         TurnoEstadoView.as_view(),
         name='turnos-estado',
+    ),
+    path(
+        'cancelar-multiple/',
+        TurnoCancelacionMultipleView.as_view(),
+        name='turnos-cancelar-multiple',
     ),
 ]

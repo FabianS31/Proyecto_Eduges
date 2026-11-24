@@ -15,6 +15,9 @@
         <h1 class="eg-title">Turnos y Agenda</h1>
     </div>
     <div class="eg-btn-group">
+        <button type="button" class="eg-btn eg-btn--lg eg-btn--secondary" id="btn-modo-cancelacion" aria-pressed="false" hidden>
+            <span class="ms" aria-hidden="true">checklist</span><span>Cancelación múltiple</span>
+        </button>
         <button type="button" class="eg-btn eg-btn--lg eg-btn--secondary" id="btn-sesiones-pendientes" hidden>
             <span class="ms" aria-hidden="true">pending_actions</span>Sesiones sin registrar
         </button>
@@ -67,6 +70,24 @@
                 <span class="ms" aria-hidden="true">chevron_right</span><span class="visually-hidden" id="btn-siguiente-texto">Día siguiente</span>
             </button>
         </div>
+    </div>
+    <div class="eg-seleccion-panel" id="barra-seleccion-multiple" hidden>
+        <div class="eg-seleccion-panel__bar">
+            <div class="eg-seleccion-panel__info">
+                <span class="ms text-primary" aria-hidden="true">checklist</span>
+                <div>
+                    <strong id="seleccion-contador" aria-live="polite">0 turnos seleccionados</strong>
+                    <p class="small text-muted mb-0">Marcá turnos cancelables de cualquier fecha del período para cancelarlos juntos.</p>
+                </div>
+            </div>
+            <div class="eg-seleccion-panel__actions">
+                <button type="button" class="eg-btn" id="btn-limpiar-seleccion" disabled>Limpiar selección</button>
+                <button type="button" class="eg-btn eg-btn--danger" id="btn-cancelar-seleccionados" disabled>
+                    <span class="ms" aria-hidden="true">event_busy</span><span>Cancelar seleccionados (0)</span>
+                </button>
+            </div>
+        </div>
+        <ul class="eg-seleccion-panel__lista" id="seleccion-resumen" hidden aria-label="Turnos seleccionados para cancelar"></ul>
     </div>
     <div id="turnos-cuerpo" aria-live="polite">
         <div class="placeholder-glow eg-cargando" aria-busy="true">

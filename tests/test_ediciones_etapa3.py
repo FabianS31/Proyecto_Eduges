@@ -197,7 +197,9 @@ class EdicionesTests(unittest.TestCase):
             ('N', date(2027,1,1), {'cud_vencimiento': None}, 400),
             (None, None, {'nombre': 'Otro'}, 200),
             (None, None, {'cud_numero': 'CUD-HIST', 'cud_vencimiento': '2020-01-01'}, 200),
-            ('N', date(2027,1,1), {'cud_numero': None, 'cud_vencimiento': None}, 400),
+            ('N', date(2027,1,1), {'cud_numero': None, 'cud_vencimiento': None}, 200),
+            ('N', date(2027,1,1), {'cud_numero': '', 'cud_vencimiento': ''}, 200),
+            ('N', date(2020,1,1), {'direccion': 'Nuevo domicilio'}, 200),
             ('N', date(2027,1,1), {'cud_numero': 'Nuevo'}, 200),
             ('N', None, {'nombre': 'Otro'}, 200),
             (None, date(2027,1,1), {'nombre': 'Otro'}, 200),
@@ -212,9 +214,12 @@ class EdicionesTests(unittest.TestCase):
             if esperado == 400:
                 self.assertEqual(self.f.snapshot(), antes)
                 self.assertTrue({'cud_numero','cud_vencimiento'} & r.json().keys())
-            elif 'nombre' in cambios:
+            elif 'nombre' in cambios or 'direccion' in cambios:
                 self.paciente.refresh_from_db()
                 self.assertEqual((self.paciente.cud_numero,self.paciente.cud_vencimiento),(numero,fecha))
+            elif cambios in ({'cud_numero': None, 'cud_vencimiento': None}, {'cud_numero': '', 'cud_vencimiento': ''}):
+                self.paciente.refresh_from_db()
+                self.assertEqual((self.paciente.cud_numero,self.paciente.cud_vencimiento),(None,None))
 
     def test_etapa3_reactivacion_historico_sin_cud(self):
         soporte.Paciente.objects.filter(pk=self.paciente.pk).update(cud_numero=None, cud_vencimiento=None)

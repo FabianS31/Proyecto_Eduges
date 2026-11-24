@@ -159,31 +159,16 @@ class PacienteSerializer(ValidarDomicilioMixin, ValidarNombreApellidoMixin, seri
                         'No se puede determinar el estado Activo del paciente. Contacte a administración.',
                         'configuracion_catalogo',
                     )
-        # Compatibilidad histórica: PATCH ajeno al CUD no lo revalida ni lo altera.
-        # Si se envía cualquier campo del CUD, el estado final debe ser coherente
-        # y no puede eliminar un CUD completo ya registrado.
+        # CUD opcional: si un PATCH no toca campos de CUD, conserva intacto el estado actual
+        # (incluidos certificados vencidos o registros históricos). Si se envía alguno,
+        # el estado final debe quedar completo o ambos vacíos (Sin CUD).
         if self.instance is not None and not {'cud_numero', 'cud_vencimiento'} & attrs.keys():
             return attrs
         prev_numero = getattr(self.instance, 'cud_numero', None) if self.instance is not None else None
         prev_vencimiento = getattr(self.instance, 'cud_vencimiento', None) if self.instance is not None else None
-        tenia_cud = bool(prev_numero and str(prev_numero).strip()) and bool(prev_vencimiento)
         numero = attrs.get('cud_numero', prev_numero)
         numero_limpio = numero.strip() if isinstance(numero, str) else numero
         vencimiento = attrs.get('cud_vencimiento', prev_vencimiento)
-        if self.instance is None:
-            errores_cud = {}
-            if not numero_limpio:
-                errores_cud['cud_numero'] = 'Ingresá el número de CUD.'
-            if not vencimiento:
-                errores_cud['cud_vencimiento'] = 'Ingresá la fecha de vencimiento del CUD.'
-            if errores_cud:
-                raise serializers.ValidationError(errores_cud)
-            return attrs
-        if tenia_cud and not numero_limpio and not vencimiento:
-            raise serializers.ValidationError({
-                'cud_numero': 'No podés eliminar el CUD de un paciente que ya lo tiene registrado.',
-                'cud_vencimiento': 'No podés eliminar el CUD de un paciente que ya lo tiene registrado.',
-            })
         if bool(numero_limpio) != bool(vencimiento):
             campo = 'cud_vencimiento' if numero_limpio else 'cud_numero'
             raise serializers.ValidationError({campo: 'Completá número y vencimiento del CUD juntos.'})
@@ -440,21 +425,17 @@ class TutorAltaPacienteSerializer(TutorCreacionOReutilizacionSerializer):
 class PacienteAltaSerializer(PacienteSerializer):
     cud_numero = serializers.CharField(
         max_length=20,
-        required=True,
-        allow_null=False,
-        allow_blank=False,
+        required=False,
+        allow_null=True,
+        allow_blank=True,
         error_messages={
-            'required': 'Ingresá el número de CUD.',
-            'blank': 'Ingresá el número de CUD.',
-            'null': 'Ingresá el número de CUD.',
+            'max_length': 'El número de CUD no puede superar los 20 caracteres.',
         },
     )
     cud_vencimiento = serializers.DateField(
-        required=True,
-        allow_null=False,
+        required=False,
+        allow_null=True,
         error_messages={
-            'required': 'Ingresá la fecha de vencimiento del CUD.',
-            'null': 'Ingresá la fecha de vencimiento del CUD.',
             'invalid': 'Ingresá una fecha válida.',
         },
     )

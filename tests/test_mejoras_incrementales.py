@@ -240,13 +240,23 @@ process.stdout.write(JSON.stringify(contenido));
         self.assertEqual(filas[1], esperado)
 
     def test_turnos_con_comillas_separadores_y_saltos(self):
-        self.verificar('turnos', [{
+        datos = {
             'id': 0, 'fecha': '2026-11-10', 'hora': '09:00:00',
             'paciente': {'apellido': 'Pérez; "Prueba"', 'nombre': 'Ana'},
             'profesional': {'apellido': 'López', 'nombre': 'María\nLuisa'},
-            'estado': {'nombre': 'Confirmado'}, 'trabajo_sesion': 'Texto "literal";\r\nsegunda línea',
-        }], ['0', '2026-11-10', '09:00', 'Pérez; "Prueba", Ana',
-             'López, María\nLuisa', 'Confirmado', 'Texto "literal";\r\nsegunda línea'])
+            'estado': {'nombre': 'Confirmado; "OK"\r\nAclaración'},
+            'trabajo_sesion': 'Texto "literal";\r\nsegunda línea',
+        }
+        esperado = [
+            '0', '2026-11-10', '09:00', 'Pérez; "Prueba", Ana',
+            'López, María\nLuisa', 'Confirmado; "OK"\r\nAclaración',
+        ]
+        self.verificar('turnos', [datos], esperado)
+        contenido = self.exportar('turnos', [datos], es_profesional=True)
+        filas = list(csv.reader(io.StringIO(contenido[1:], newline=''), delimiter=';', strict=True))
+        self.assertEqual(filas[0], ['ID', 'Fecha', 'Hora', 'Paciente', 'Profesional', 'Estado'])
+        self.assertNotIn('Trabajo de Sesión', contenido)
+        self.assertNotIn('Texto "literal"', contenido)
 
     def test_pacientes_con_textos_especiales_y_nulos(self):
         self.verificar('pacientes', [{

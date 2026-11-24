@@ -1,4 +1,6 @@
 
+from collections.abc import Mapping
+
 from rest_framework import serializers
 
 from turnos.models import Turno, EstadoTurno
@@ -366,3 +368,36 @@ class TurnoSerializer(serializers.ModelSerializer):
             usuario=usuario,
             profesional_id=profesional_id,
         )
+
+
+class TurnoCancelacionMultipleSerializer(serializers.Serializer):
+    turno_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=2147483647),
+        allow_empty=False,
+        max_length=TurnoService.MAX_CANCELACION_MULTIPLE,
+        error_messages={
+            'required': 'Debés indicar al menos un turno para cancelar.',
+            'empty': 'Debés indicar al menos un turno para cancelar.',
+            'max_length': (
+                f'Podés cancelar hasta {TurnoService.MAX_CANCELACION_MULTIPLE} '
+                f'turnos por operación.'
+            ),
+            'not_a_list': 'Debés enviar una lista válida de identificadores de turnos.',
+        },
+    )
+
+    def to_internal_value(self, data):
+        if isinstance(data, Mapping) and isinstance(data.get('turno_ids'), list):
+            for item in data['turno_ids']:
+                if isinstance(item, bool):
+                    raise serializers.ValidationError({
+                        'turno_ids': 'Cada identificador de turno debe ser un entero positivo.'
+                    })
+        return super().to_internal_value(data)
+
+    def validate_turno_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError(
+                'La selección contiene turnos duplicados.'
+            )
+        return value

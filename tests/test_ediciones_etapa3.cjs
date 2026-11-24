@@ -259,14 +259,15 @@ test('H09: limites HTML coinciden con Backend',()=>{
     assert.match(fs.readFileSync(base+'modal_obras_sociales.html','utf8'),/id="os-web"[^>]*maxlength="255"/);
 });
 
-test('H02 CUD: edicion final, borrado conjunto e historicos intactos',async()=>{
+test('H02 CUD: edicion opcional, eliminacion voluntaria conjunta, vencidos e historicos intactos',async()=>{
     for(const [original,cambios,ok] of [
         [paciente,{cud_numero:'N'},false], [paciente,{cud_vencimiento:'2027-01-01'},false],
         [paciente,{cud_numero:'N',cud_vencimiento:'2027-01-01'},true],
         [{...paciente,cud_numero:'N',cud_vencimiento:'2027-01-01'},{cud_numero:''},false],
         [{...paciente,cud_numero:'N',cud_vencimiento:'2027-01-01'},{cud_vencimiento:''},false],
         [paciente,{nombre:'Otro'},true],
-        [{...paciente,cud_numero:'N',cud_vencimiento:'2027-01-01'},{cud_numero:'',cud_vencimiento:''},false],
+        [{...paciente,cud_numero:'N',cud_vencimiento:'2027-01-01'},{cud_numero:'',cud_vencimiento:''},true],
+        [{...paciente,cud_numero:'CUD-VENC',cud_vencimiento:'2020-01-01'},{direccion:'Nuevo dom'},true],
         [{...paciente,cud_numero:'N'},{nombre:'Otro'},true],
         [{...paciente,cud_numero:'N'},{cud_numero:'Otro'},false],
         [{...paciente,cud_numero:'N'},{cud_vencimiento:'2027-01-01'},true],
@@ -275,10 +276,85 @@ test('H02 CUD: edicion final, borrado conjunto e historicos intactos',async()=>{
         for(const [campo,valor] of Object.entries(cambios)) e.form.elements[campo].value=valor;
         await e.submit();assert.equal(e.calls.filter(c=>c.method==='patch').length,ok?1:0,JSON.stringify(cambios));
         if(ok && cambios.nombre) assert.deepEqual(e.calls.at(-1).data,{nombre:'Otro'});
+        if(ok && cambios.direccion) assert.deepEqual(e.calls.at(-1).data,{direccion:'Nuevo dom'});
+        if(ok && cambios.cud_numero === '' && cambios.cud_vencimiento === '') {
+            assert.deepEqual(e.calls.at(-1).data,{cud_numero:null,cud_vencimiento:null});
+        }
     }
     const e=editorPaciente();await e.ctx.abrir(paciente);
     e.form.elements.cud_vencimiento.validity={badInput:true};
     await e.submit();assert.equal(e.calls.filter(c=>c.method==='patch').length,0);
+});
+
+test('Etapa 4: dashboard y ui distinguen Sin CUD de Vencido y Por vencer sin mezclarlos', async () => {
+    const uiSrc = fs.readFileSync('SistemaEduGes/Frontend/static/js/ui.js', 'utf8')
+        .replace(/^import[\s\S]*?;\s*$/gm, '').replace(/\bexport /g, '');
+    const fechasSrc = fs.readFileSync('SistemaEduGes/Frontend/static/js/fechas.js', 'utf8')
+        .replace(/^import[\s\S]*?;\s*$/gm, '').replace(/\bexport /g, '');
+    const dashSrc = fs.readFileSync('SistemaEduGes/Frontend/static/js/paginas/dashboard.js', 'utf8')
+        .replace(/^import[\s\S]*?;\s*$/gm, '').replace(/\bexport /g, '')
+        .replace(/\niniciar\(\);\s*$/, '\n');
+
+    const nodos = new Map();
+    const $ = (id) => {
+        if (!nodos.has(id)) nodos.set(id, { id, textContent: '', innerHTML: '', hidden: false, dataset: {}, style: {} });
+        return nodos.get(id);
+    };
+    const listaPacientes = [
+        { id_paciente: 1, nombre: 'Sin', apellido: 'Certificado', cud_vencimiento: null },
+        { id_paciente: 2, nombre: 'Al', apellido: 'Día', cud_vencimiento: '2028-06-01' },
+        { id_paciente: 3, nombre: 'Pronto', apellido: 'Vence', cud_vencimiento: '2026-12-01' },
+        { id_paciente: 4, nombre: 'Ya', apellido: 'Vencio', cud_vencimiento: '2025-01-01' },
+    ];
+    const ctx = vm.createContext({
+        console,
+        Intl,
+        document: { getElementById: $, querySelector: () => null },
+        window: { location: {} },
+        PERMISO: { PACIENTES_VER: 'pacientes.ver', PROFESIONALES_EDITAR: 'profesionales.edit' },
+        MESES_AVISO_CUD: 3,
+        ESTADO_TURNO: {},
+        html: (p, ...v) => p.reduce((s, x, i) => s + x + (Array.isArray(v[i]) ? v[i].join('') : (v[i] ?? '')), ''),
+        renderizar: (el, c) => { el.innerHTML = String(c); },
+        bloqueCargando: () => '',
+        bloqueVacio: (m) => m,
+        mostrarError() {},
+        pacientes: { listar: async () => listaPacientes },
+        profesionales: { listar: async () => [] },
+        sesiones: { pendientes: async () => [] },
+        obtenerUsuario: async () => ({ rol: { id: 2, nombre: 'Profesional' }, permisos: ['pacientes.ver'] }),
+        esProfesional: () => true,
+        tienePermiso: () => true,
+        prepararTurnos: () => ({}),
+        obtenerTurnos: async () => [],
+        proximaDeHoy: () => null,
+        listaTurnos: () => '',
+        estaActivo: () => true,
+        yaEmpezo: () => false,
+        actualizarConLaHora() {},
+        urlPaciente: (id) => `/pacientes/${id}`,
+    });
+    vm.runInContext(fechasSrc, ctx);
+    ctx.hoyISO = () => '2026-11-24';
+    vm.runInContext(uiSrc, ctx);
+    vm.runInContext(dashSrc, ctx);
+    vm.runInContext("estado.usuario = { rol: { id: 1, nombre: 'Administrador' }, permisos: ['pacientes.ver'] };", ctx);
+
+    assert.equal(ctx.estadoCud(null).clave, 'sin_cud');
+    assert.equal(ctx.estadoCud(null).texto, 'Sin CUD');
+    assert.equal(ctx.estadoCud('2025-01-01').clave, 'vencido');
+    assert.match(String(ctx.badgeCud(null)), /Sin CUD/);
+    assert.doesNotMatch(String(ctx.badgeCud(null)), /Vencido/);
+    assert.match(String(ctx.celdaCud(null)), /Sin CUD/);
+
+    await ctx.cargarNumerosCentro();
+    assert.equal($('centro-cud').textContent, 2);
+
+    await ctx.cargarCud();
+    assert.equal($('metrica-cud').textContent, 2);
+    assert.doesNotMatch($('cud-cuerpo').innerHTML, /Certificado/);
+    assert.match($('cud-cuerpo').innerHTML, /Vencio/);
+    assert.match($('cud-cuerpo').innerHTML, /Vence/);
 });
 
 test('H08: dominios equivalentes a Django y opcionales vacios',()=>{

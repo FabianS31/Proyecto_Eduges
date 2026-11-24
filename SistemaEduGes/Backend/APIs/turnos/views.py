@@ -9,6 +9,7 @@ from rest_framework.exceptions import NotFound
 
 from turnos.models import Turno
 from APIs.turnos.serializers.turno_serializer import (
+    TurnoCancelacionMultipleSerializer,
     TurnoSerializer,
 )
 from APIs.turnos.services.turno_service import TurnoService
@@ -256,5 +257,29 @@ class TurnoEstadoView(APIView):
 
         return Response(
             TurnoSerializer(resultado).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class TurnoCancelacionMultipleView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = TurnoCancelacionMultipleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        resultados = TurnoService.cancelar_turnos_multiple(
+            turno_ids=serializer.validated_data['turno_ids'],
+            usuario=request.user,
+        )
+
+        return Response(
+            {
+                'cantidad': len(resultados),
+                'turnos': [
+                    TurnoSerializer(turno).data
+                    for turno in resultados
+                ],
+            },
             status=status.HTTP_200_OK,
         )

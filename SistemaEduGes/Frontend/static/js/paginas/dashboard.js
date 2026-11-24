@@ -206,7 +206,7 @@ async function cargarNumerosCentro() {
         tienePermiso(estado.usuario, PERMISO.PROFESIONALES_EDITAR) ? profesionales.listar().catch(() => null) : null,
     ]);
     $('centro-cud').textContent = listaPacientes
-        ? listaPacientes.filter((p) => estadoCud(p.cud_vencimiento).clave !== CUD.VIGENTE).length
+        ? listaPacientes.filter((p) => esCudEnAlerta(estadoCud(p.cud_vencimiento))).length
         : '—';
     $('centro-profesionales').textContent = listaProfesionales ? listaProfesionales.length : '—';
 }
@@ -355,13 +355,15 @@ function cambiarDia(dias) {
     cargarAgenda();
 }
 
+const esCudEnAlerta = (cud) => cud.clave === CUD.VENCIDO || cud.clave === CUD.POR_VENCER;
+
 async function cargarCud() {
     renderizar($('cud-cuerpo'), bloqueCargando(2));
     try {
-        // Vencidos y por vencer, el más urgente primero
+        // Vencidos y por vencer, el más urgente primero (excluye Sin CUD)
         const lista = (await pacientes.listar())
             .map((p) => ({ ...p, cud: estadoCud(p.cud_vencimiento) }))
-            .filter((p) => p.cud.clave !== CUD.VIGENTE)
+            .filter((p) => esCudEnAlerta(p.cud))
             .sort((a, b) => a.cud.dias - b.cud.dias);
         $('metrica-cud').textContent = lista.length;
         renderizar($('cud-cuerpo'), lista.length > 0

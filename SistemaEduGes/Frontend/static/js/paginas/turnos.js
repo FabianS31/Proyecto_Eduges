@@ -16,6 +16,7 @@ import {
     claseTurno,
     conMayuscula,
     diaEnTexto,
+    esTurnoCancelable,
     estaCancelado,
     fechaMaximaTurno,
     hoyAgendamiento,
@@ -28,10 +29,23 @@ import {
     proximaDeHoy,
 } from '../componentes/turnos.js';
 import { PERMISO } from '../constantes.js';
-import { profesionales } from '../endpoints.js';
+import { profesionales, turnos } from '../endpoints.js';
 import { aFecha, hoyISO, sumarDias, sumarMeses } from '../fechas.js';
 import { esProfesional, obtenerUsuario, tienePermiso } from '../layout.js';
-import { bloqueCargando, bloqueVacio, html, icono, mostrarError, nombreCompleto, renderizar } from '../ui.js';
+import {
+    bloqueCargando,
+    bloqueVacio,
+    botonCargando,
+    confirmar,
+    formatearFecha,
+    html,
+    icono,
+    mostrarError,
+    nombreCompleto,
+    notificar,
+    notificarError,
+    renderizar,
+} from '../ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -43,6 +57,10 @@ const estado = {
     filtros: leerFiltrosDeUrl(),
     acciones: null,
     pedido: 0,          // si se cambia de período rápido, solo se muestra la última respuesta
+    modoSeleccion: false,
+    seleccionados: new Map(), // id_turno -> objeto turno
+    ultimosTurnos: [],
+    contextoMes: null,
 };
 
 // ------------------------------------------------------------
@@ -134,7 +152,7 @@ const deTodos = () => !esProfesional(estado.usuario);
 const cantidadTurnos = (n) => (n === 1 ? '1 turno' : `${n} turnos`);
 
 function botonAgendar(fecha, { enlace = false } = {}) {
-    const puedeCrear = esProfesional(estado.usuario) || estado.usuario?.is_superuser;
+    const puedeCrear = esProfesional(estado.usuario) || estado.usuario?.rol?.nombre === 'SuperAdministrador';
     const sePuede = puedeCrear && fecha >= hoyAgendamiento() && fecha <= fechaMaximaTurno() && tienePermiso(estado.usuario, PERMISO.TURNOS_EDITAR);
     if (!sePuede) {
         return null;
@@ -158,7 +176,39 @@ function vistaDia(fecha, lista, proxima) {
     if (lista.length === 0) {
         return bloqueVacio(mensajeVacio(fecha), 'event_busy', botonAgendar(fecha));
     }
-    return html`<div class="eg-card__body">${listaTurnos(lista, { proxima, conProfesional: conProfesional() })}</div>`;
+    return html`<div class="eg-card__body">${listaTurnos(lista, {
+        proxima,
+        conProfesional: conProfesional(),
+        seleccionable: estado.modoSeleccion,
+        seleccionados: estado.seleccionados,
+        usuario: estado.usuario,
+    })}</div>`;
+}
+
+function vistaPeriodoSeleccion(dias, lista, proxima) {
+    if (lista.length === 0) {
+        const msg = estado.filtros.vista === 'mes'
+            ? 'No hay turnos en este mes con los filtros actuales.'
+            : 'No hay turnos en esta semana con los filtros actuales.';
+        return bloqueVacio(msg, 'event_busy');
+    }
+    const grupos = dias
+        .map((fecha) => ({ fecha, turnos: lista.filter((t) => t.fecha === fecha) }))
+        .filter((g) => g.turnos.length > 0);
+    return html`
+        <div class="eg-card__body eg-seleccion-grupos">
+            ${grupos.map(({ fecha, turnos: delDia }) => html`
+                <section class="eg-seleccion-dia" aria-label="${conMayuscula(diaEnTexto(fecha))}">
+                    <h3 class="eg-seleccion-dia__titulo">${conMayuscula(diaEnTexto(fecha))}</h3>
+                    ${listaTurnos(delDia, {
+                        proxima,
+                        conProfesional: conProfesional(),
+                        seleccionable: true,
+                        seleccionados: estado.seleccionados,
+                        usuario: estado.usuario,
+                    })}
+                </section>`)}
+        </div>`;
 }
 
 const FORMATO_DIA_SEMANA = new Intl.DateTimeFormat('es-AR', { weekday: 'long' });
@@ -261,11 +311,34 @@ async function mostrarTurnos({ silencioso = false } = {}) {
 
     try {
         const fRef = aFecha(estado.filtros.fecha);
+        const mesActual = esMes ? `${fRef.getFullYear()}-${String(fRef.getMonth() + 1).padStart(2, '0')}` : null;
+        if (esMes && estado.contextoMes && estado.contextoMes !== mesActual) {
+            estado.seleccionados.clear();
+        }
+        estado.contextoMes = mesActual;
+
         const filtrosConsulta = esMes ? { mes: fRef.getMonth() + 1, anio: fRef.getFullYear() } : null;
         const todos = await obtenerTurnos(filtrosConsulta);
         if (pedido !== estado.pedido) {
             return;
         }
+        estado.ultimosTurnos = todos;
+
+        if (estado.seleccionados.size > 0) {
+            const todosPorId = new Map(todos.map((t) => [t.id_turno, t]));
+            for (const [id] of estado.seleccionados) {
+                const vigente = todosPorId.get(id);
+                const visibleEnFiltro = vigente
+                    && (!profesional || vigente.profesional_id === profesional)
+                    && (!ocultarCancelados || !estaCancelado(vigente));
+                if (!visibleEnFiltro || !esTurnoCancelable(vigente, estado.usuario)) {
+                    estado.seleccionados.delete(id);
+                } else {
+                    estado.seleccionados.set(id, vigente);
+                }
+            }
+        }
+
         const lista = todos
             .filter((t) => dias.includes(t.fecha))
             .filter((t) => !profesional || t.profesional_id === profesional)
@@ -274,11 +347,14 @@ async function mostrarTurnos({ silencioso = false } = {}) {
         $('turnos-total').textContent = cantidadTurnos(lista.length);
         if (esDia) {
             renderizar($('turnos-cuerpo'), vistaDia(dias[0], lista, proxima));
+        } else if (estado.modoSeleccion) {
+            renderizar($('turnos-cuerpo'), vistaPeriodoSeleccion(dias, lista, proxima));
         } else if (esMes) {
             renderizar($('turnos-cuerpo'), vistaMes(dias, lista, proxima, estado.filtros.fecha));
         } else {
             renderizar($('turnos-cuerpo'), vistaSemana(dias, lista, proxima));
         }
+        actualizarBarraSeleccion();
     } catch (error) {
         if (pedido !== estado.pedido) {
             return;
@@ -344,6 +420,8 @@ function prepararEventos() {
     }));
     $('filtro-profesional').addEventListener('change', (evento) => {
         f.profesional = enteroDeUrl(evento.target.value);
+        estado.seleccionados.clear();
+        actualizarBarraSeleccion();
         mostrarTurnos();
     });
     $('filtro-cancelados').addEventListener('change', (evento) => {
@@ -368,6 +446,140 @@ function prepararEventos() {
             }
         }
     });
+    $('turnos-cuerpo').addEventListener('change', (evento) => {
+        const casilla = evento.target.closest?.('[data-seleccion-turno]');
+        if (!casilla) return;
+        const id = Number(casilla.dataset.seleccionTurno);
+        const turno = estado.ultimosTurnos.find((t) => t.id_turno === id);
+        if (casilla.checked && turno && esTurnoCancelable(turno, estado.usuario)) {
+            estado.seleccionados.set(id, turno);
+            casilla.closest('.eg-turno')?.classList?.add('is-selected');
+        } else {
+            casilla.checked = false;
+            estado.seleccionados.delete(id);
+            casilla.closest('.eg-turno')?.classList?.remove('is-selected');
+        }
+        actualizarBarraSeleccion();
+    });
+}
+
+function ordenarSeleccionados() {
+    return [...estado.seleccionados.values()].sort(
+        (a, b) => `${a.fecha} ${a.hora}`.localeCompare(`${b.fecha} ${b.hora}`) || a.id_turno - b.id_turno
+    );
+}
+
+function actualizarBarraSeleccion() {
+    const btnModo = $('btn-modo-cancelacion');
+    if (btnModo) {
+        btnModo.setAttribute('aria-pressed', String(estado.modoSeleccion));
+        const textoBtn = btnModo.querySelector('span:last-child');
+        if (textoBtn) {
+            textoBtn.textContent = estado.modoSeleccion ? 'Salir de selección' : 'Cancelación múltiple';
+        }
+    }
+
+    const panel = $('barra-seleccion-multiple');
+    if (!panel) return;
+    panel.hidden = !estado.modoSeleccion;
+    if (!estado.modoSeleccion) return;
+
+    const elegidos = ordenarSeleccionados();
+    const n = elegidos.length;
+    const contador = $('seleccion-contador');
+    if (contador) {
+        contador.textContent = n === 1 ? '1 turno seleccionado' : `${n} turnos seleccionados`;
+    }
+
+    const btnLimpiar = $('btn-limpiar-seleccion');
+    if (btnLimpiar) btnLimpiar.disabled = n === 0;
+
+    const btnCancelar = $('btn-cancelar-seleccionados');
+    if (btnCancelar) {
+        btnCancelar.disabled = n === 0;
+        const span = btnCancelar.querySelector('span:last-child');
+        if (span) span.textContent = `Cancelar seleccionados (${n})`;
+    }
+
+    const resumen = $('seleccion-resumen');
+    if (resumen) {
+        resumen.hidden = n === 0;
+        renderizar(resumen, n === 0 ? '' : elegidos.map((t) => html`
+            <li class="eg-seleccion-item">
+                <span class="eg-seleccion-item__texto">
+                    <strong>${formatearFecha(t.fecha)} · ${formatearHora(t.hora)} hs</strong> — ${nombrePaciente(t, { apellidoPrimero: true })} · ${nombreProfesional(t)}
+                </span>
+                <button type="button" class="eg-btn" data-quitar-turno="${t.id_turno}"
+                        aria-label="Quitar el turno del ${formatearFecha(t.fecha)} a las ${formatearHora(t.hora)}">
+                    ${icono('close')}Quitar
+                </button>
+            </li>`));
+    }
+}
+
+function limpiarSeleccion({ salirDeModo = false } = {}) {
+    estado.seleccionados.clear();
+    if (salirDeModo) {
+        estado.modoSeleccion = false;
+        estado.contextoMes = null;
+    }
+    $('turnos-cuerpo')?.querySelectorAll?.('[data-seleccion-turno]').forEach((casilla) => {
+        casilla.checked = false;
+        casilla.closest('.eg-turno')?.classList?.remove('is-selected');
+    });
+    actualizarBarraSeleccion();
+}
+
+async function cancelarSeleccionados() {
+    const btn = $('btn-cancelar-seleccionados');
+    if (!btn || btn.disabled) return;
+
+    const elegidos = ordenarSeleccionados();
+    if (elegidos.length === 0) {
+        actualizarBarraSeleccion();
+        return;
+    }
+
+    const invalidos = elegidos.filter((t) => !esTurnoCancelable(t, estado.usuario));
+    if (invalidos.length > 0) {
+        for (const inv of invalidos) {
+            estado.seleccionados.delete(inv.id_turno);
+        }
+        actualizarBarraSeleccion();
+        notificar('Uno o más turnos seleccionados ya no pueden cancelarse. Revisá la selección.', 'error');
+        return;
+    }
+
+    const n = elegidos.length;
+    const aceptado = await confirmar({
+        titulo: n === 1 ? '¿Cancelar el turno seleccionado?' : `¿Cancelar los ${n} turnos seleccionados?`,
+        mensaje: html`
+            <p class="mb-2">Se pasarán a estado <strong>Cancelado</strong> sin eliminarse del historial (${n} ${n === 1 ? 'turno' : 'turnos'}):</p>
+            <ul class="eg-seleccion-confirm-list mb-0 ps-3">${elegidos.map((t) => html`
+                <li><strong>${formatearFecha(t.fecha)} · ${formatearHora(t.hora)} hs</strong> — ${nombrePaciente(t, { apellidoPrimero: true })} (${nombreProfesional(t)})</li>`)}
+            </ul>`,
+        textoAceptar: `Sí, cancelar (${n})`,
+        textoCancelar: 'No, volver',
+        peligro: true,
+    });
+
+    if (!aceptado) return;
+
+    botonCargando(btn, true, 'Cancelando…');
+    try {
+        const respuesta = await turnos.cancelarMultiple(elegidos.map((t) => t.id_turno));
+        const cantidad = respuesta?.cantidad ?? n;
+        limpiarSeleccion({ salirDeModo: true });
+        notificar(cantidad === 1 ? 'Se canceló 1 turno.' : `Se cancelaron ${cantidad} turnos.`);
+        await mostrarTurnos();
+    } catch (error) {
+        notificarError(error);
+    } finally {
+        if (btn.dataset.contenidoOriginal !== undefined) {
+            botonCargando(btn, false);
+        }
+        actualizarBarraSeleccion();
+    }
 }
 
 function prepararAcciones() {
@@ -378,6 +590,38 @@ function prepararAcciones() {
     });
     estado.acciones.escuchar($('turnos-cuerpo'));
 
+    const btnModoCancelacion = $('btn-modo-cancelacion');
+    if (btnModoCancelacion && tienePermiso(estado.usuario, PERMISO.TURNOS_EDITAR)) {
+        btnModoCancelacion.hidden = false;
+        btnModoCancelacion.addEventListener('click', () => {
+            if (estado.modoSeleccion) {
+                limpiarSeleccion({ salirDeModo: true });
+            } else {
+                estado.modoSeleccion = true;
+                actualizarBarraSeleccion();
+            }
+            mostrarTurnos();
+        });
+        $('btn-limpiar-seleccion')?.addEventListener('click', () => {
+            limpiarSeleccion();
+        });
+        $('btn-cancelar-seleccionados')?.addEventListener('click', () => {
+            cancelarSeleccionados();
+        });
+        $('seleccion-resumen')?.addEventListener('click', (evento) => {
+            const btnQuitar = evento.target.closest?.('[data-quitar-turno]');
+            if (!btnQuitar) return;
+            const id = Number(btnQuitar.dataset.quitarTurno);
+            estado.seleccionados.delete(id);
+            const casilla = $('turnos-cuerpo')?.querySelector?.(`[data-seleccion-turno="${id}"]`);
+            if (casilla) {
+                casilla.checked = false;
+                casilla.closest('.eg-turno')?.classList?.remove('is-selected');
+            }
+            actualizarBarraSeleccion();
+        });
+    }
+
     const botonPendientes = $('btn-sesiones-pendientes');
     if (botonPendientes && (esProfesional(estado.usuario) || tienePermiso(estado.usuario, PERMISO.SESIONES_REGISTRAR))) {
         botonPendientes.hidden = false;
@@ -386,7 +630,7 @@ function prepararAcciones() {
         });
     }
 
-    const puedeCrearTurno = (esProfesional(estado.usuario) || estado.usuario?.is_superuser) && tienePermiso(estado.usuario, PERMISO.TURNOS_EDITAR);
+    const puedeCrearTurno = (esProfesional(estado.usuario) || estado.usuario?.rol?.nombre === 'SuperAdministrador') && tienePermiso(estado.usuario, PERMISO.TURNOS_EDITAR);
     if (!puedeCrearTurno) {
         return;
     }
