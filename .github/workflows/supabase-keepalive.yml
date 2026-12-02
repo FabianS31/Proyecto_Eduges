@@ -1,0 +1,104 @@
+name: Supabase Keepalive
+
+# Mantiene activa la base PostgreSQL de Supabase ejecutando una lectura mínima
+# cada 2 días, evitando la pausa automática por inactividad sin alterar datos.
+#
+# Notas importantes:
+# - Usar siempre el host del Session pooler de Supabase (IPv4, puerto 5432),
+#   por ejemplo: aws-0-<region>.pooler.supabase.com. Los runners de GitHub Actions
+#   no tienen conectividad IPv6 saliente hacia db.<project_ref>.supabase.co.
+# - Nunca hardcodear contraseñas, URLs ni secretos en este archivo ni imprimir
+#   valores sensibles o trazas con credenciales en los logs.
+# - En GitHub Actions, los triggers `schedule` solo se ejecutan automáticamente
+#   desde la rama configurada como Default branch en GitHub; `workflow_dispatch`
+#   puede ejecutarse manualmente desde cualquier rama que contenga este archivo.
+
+on:
+  schedule:
+    # Cada 2 días a las 12:00 UTC (09:00 ART)
+    - cron: '0 12 */2 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    name: Ping de lectura a Supabase (SELECT 1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar psycopg
+        run: python -m pip install --no-cache-dir "psycopg[binary]"
+
+      - name: Ejecutar SELECT 1 en Supabase
+        env:
+          # Opción A: URL completa del Session pooler con sslmode=require
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          # Opción B (alternativa si no se define SUPABASE_DB_URL):
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import psycopg
+
+          db_url = os.environ.get('SUPABASE_DB_URL', '').strip()
+
+          try:
+              if db_url:
+                  conn_ctx = psycopg.connect(
+                      db_url,
+                      sslmode='require',
+                      connect_timeout=10,
+                      autocommit=True,
+                  )
+              else:
+                  requeridas = ('DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD')
+                  faltantes = [k for k in requeridas if not os.environ.get(k, '').strip()]
+                  if faltantes:
+                      print(
+                          f'Error de configuración: faltan secrets ({", ".join(faltantes)}) '
+                          'o definir SUPABASE_DB_URL.',
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+
+                  puerto_txt = os.environ.get('DB_PORT', '').strip() or '5432'
+                  conn_ctx = psycopg.connect(
+                      host=os.environ['DB_HOST'].strip(),
+                      port=int(puerto_txt),
+                      dbname=os.environ['DB_NAME'].strip(),
+                      user=os.environ['DB_USER'].strip(),
+                      password=os.environ['DB_PASSWORD'],
+                      sslmode='require',
+                      connect_timeout=10,
+                      autocommit=True,
+                  )
+
+              with conn_ctx as conn:
+                  with conn.cursor() as cur:
+                      cur.execute('SELECT 1;')
+                      resultado = cur.fetchone()
+                      if resultado != (1,):
+                          raise RuntimeError('Respuesta inesperada de SELECT 1.')
+
+              print('Keepalive exitoso: Supabase respondió SELECT 1.')
+          except Exception as exc:
+              # Solo se registra el tipo de error para evitar exponer cadenas de conexión.
+              print(f'Error en keepalive hacia Supabase ({type(exc).__name__}).', file=sys.stderr)
+              sys.exit(1)
+          PY
