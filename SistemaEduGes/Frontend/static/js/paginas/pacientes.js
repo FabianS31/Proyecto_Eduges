@@ -31,6 +31,7 @@ import {
 import {
     actualizarConLaHora,
     diaEnTexto,
+    esTurnoCancelable,
     estaActivo,
     formatearHora,
     listaTurnos,
@@ -39,7 +40,7 @@ import {
     yaEmpezo,
 } from '../componentes/turnos.js';
 import { ESTADO_PACIENTE, PERMISO } from '../constantes.js';
-import { catalogos, pacientes, profesionales, tutores } from '../endpoints.js';
+import { catalogos, pacientes, profesionales, turnos, tutores } from '../endpoints.js';
 import { aFecha, edad, hoyISO, sumarDias } from '../fechas.js';
 import { esAdministrador, esProfesional, obtenerUsuario, tienePermiso } from '../layout.js';
 import { coincideBusqueda, compararTexto } from '../texto.js';
@@ -68,6 +69,7 @@ import {
 } from '../ui.js';
 
 const TAMANIO_PAGINA = 10;
+const MAX_CANCELACION_MULTIPLE = 100;
 const ORDENES = ['apellido', 'cud', 'edad'];
 // "alerta" = vencido o por vencer (a donde lleva el número "CUD a vencer" del dashboard)
 const ALERTA = 'alerta';
@@ -85,6 +87,9 @@ const estado = {
     proximos: new Map(),        // id de paciente → su próximo turno (para la tabla)
     conTurnos: false,           // si se pudieron cargar los turnos (si no, la tabla muestra el N° de afiliado)
     acciones: null,             // turnos: agendar, reprogramar y cancelar (componentes/turnos.js)
+    modoSeleccionFicha: false,
+    seleccionadosFicha: new Map(), // id_turno -> objeto turno (solo próximos turnos cancelables de la ficha)
+    turnosFicha: null,          // { pacienteId, proximos, anteriores } de la ficha cargada
 };
 
 // ------------------------------------------------------------
@@ -463,6 +468,9 @@ async function cambiarEstadoPaciente(p, boton) {
     try {
         const actualizado = await pacientes.cambiarEstado(p.id_paciente, nuevoEstado);
         historialClinico.cerrar();
+        estado.modoSeleccionFicha = false;
+        estado.seleccionadosFicha?.clear?.();
+        estado.turnosFicha = null;
         const estadoId = nuevoEstado === 'Activo' ? ESTADO_PACIENTE.ACTIVO : ESTADO_PACIENTE.INACTIVO;
         p.estado = actualizado?.estado ?? estadoId;
         notificar(nuevoEstado === 'Activo' ? `Se reactivó a ${nombre}.` : `Se inhabilitó a ${nombre}. Su historia clínica se preservó.`);
@@ -479,6 +487,9 @@ async function cambiarEstadoPaciente(p, boton) {
 
 function abrirFicha(id) {
     historialClinico.cerrar();
+    estado.modoSeleccionFicha = false;
+    estado.seleccionadosFicha?.clear?.();
+    if ('turnosFicha' in estado) estado.turnosFicha = null;
     const p = estado.todos.find((paciente) => paciente.id_paciente === id);
     estado.fichaId = p ? id : null;
     guardarEstadoEnUrl();
@@ -596,8 +607,14 @@ function abrirFicha(id) {
 
 const puedeAgendar = (p) => p.estado === ESTADO_PACIENTE.ACTIVO && esProfesional(estado.usuario);
 
-const listaTurnosFicha = (lista) => html`
-    <div class="eg-lista-ficha">${listaTurnos(lista, { conPaciente: false, conProfesional: !esProfesional(estado.usuario) })}</div>`;
+const listaTurnosFicha = (lista, { seleccionable = false } = {}) => html`
+    <div class="eg-lista-ficha">${listaTurnos(lista, {
+        conPaciente: false,
+        conProfesional: !esProfesional(estado.usuario),
+        seleccionable,
+        seleccionados: estado.seleccionadosFicha,
+        usuario: estado.usuario,
+    })}</div>`;
 
 // ------------------------------------------------------------
 // Tutores del paciente en la ficha (CU08 / RN-08)
@@ -685,6 +702,222 @@ async function cargarTutoresFicha(idPaciente) {
     }
 }
 
+const turnosCancelablesFicha = () => {
+    if (!tienePermiso(estado.usuario, PERMISO.TURNOS_EDITAR)) {
+        return [];
+    }
+    return (estado.turnosFicha?.proximos || []).filter((t) => esTurnoCancelable(t, estado.usuario));
+};
+
+function ordenarSeleccionadosFicha() {
+    return [...estado.seleccionadosFicha.values()].sort(
+        (a, b) => `${a.fecha} ${a.hora}`.localeCompare(`${b.fecha} ${b.hora}`) || a.id_turno - b.id_turno
+    );
+}
+
+function reconciliarSeleccionFicha() {
+    const cancelables = turnosCancelablesFicha();
+    if (estado.seleccionadosFicha.size > 0) {
+        const cancelablesPorId = new Map(cancelables.map((t) => [t.id_turno, t]));
+        for (const [tid] of estado.seleccionadosFicha) {
+            const vigente = cancelablesPorId.get(tid);
+            if (!vigente) {
+                estado.seleccionadosFicha.delete(tid);
+            } else {
+                estado.seleccionadosFicha.set(tid, vigente);
+            }
+        }
+    }
+    if (cancelables.length === 0) {
+        estado.modoSeleccionFicha = false;
+        estado.seleccionadosFicha.clear();
+    }
+    return cancelables;
+}
+
+function sincronizarCasillasFicha() {
+    $('ficha-turnos')?.querySelectorAll?.('[data-seleccion-turno]')?.forEach((casilla) => {
+        const id = Number(casilla.dataset.seleccionTurno);
+        const marcado = !casilla.disabled && estado.seleccionadosFicha.has(id);
+        casilla.checked = marcado;
+        casilla.closest?.('.eg-turno')?.classList?.toggle('is-selected', marcado);
+    });
+}
+
+function actualizarBarraSeleccionFicha() {
+    const cancelables = turnosCancelablesFicha();
+    const n = estado.seleccionadosFicha.size;
+    const todosMarcados = cancelables.length > 0 && cancelables.every((t) => estado.seleccionadosFicha.has(t.id_turno));
+
+    const btnModo = $('btn-ficha-modo-cancelacion');
+    if (btnModo) {
+        btnModo.setAttribute('aria-pressed', String(estado.modoSeleccionFicha));
+        const span = btnModo.querySelector('span:last-child');
+        if (span) span.textContent = estado.modoSeleccionFicha ? 'Salir de selección' : 'Cancelar varios';
+    }
+
+    const contador = $('ficha-seleccion-contador');
+    if (contador) {
+        contador.textContent = n === 1 ? '1 turno seleccionado' : `${n} turnos seleccionados`;
+    }
+
+    const btnTodo = $('btn-ficha-seleccionar-todo');
+    if (btnTodo) {
+        btnTodo.disabled = cancelables.length === 0;
+        btnTodo.setAttribute('aria-pressed', String(todosMarcados));
+        btnTodo.textContent = todosMarcados ? 'Deseleccionar todo' : `Seleccionar todo (${cancelables.length})`;
+    }
+
+    const btnCancelar = $('btn-ficha-cancelar-seleccionados');
+    if (btnCancelar) {
+        btnCancelar.disabled = n === 0;
+        const span = btnCancelar.querySelector('span:last-child');
+        if (span) span.textContent = `Cancelar seleccionados (${n})`;
+    }
+}
+
+function alternarSeleccionTodoFicha() {
+    const cancelables = turnosCancelablesFicha();
+    if (cancelables.length === 0) {
+        actualizarBarraSeleccionFicha();
+        return;
+    }
+    const todosMarcados = cancelables.every((t) => estado.seleccionadosFicha.has(t.id_turno));
+    if (todosMarcados) {
+        for (const t of cancelables) {
+            estado.seleccionadosFicha.delete(t.id_turno);
+        }
+    } else {
+        for (const t of cancelables) {
+            estado.seleccionadosFicha.set(t.id_turno, t);
+        }
+    }
+    sincronizarCasillasFicha();
+    actualizarBarraSeleccionFicha();
+}
+
+function limpiarSeleccionFicha({ salirDeModo = false, redibujar = false } = {}) {
+    estado.seleccionadosFicha.clear();
+    if (salirDeModo) {
+        estado.modoSeleccionFicha = false;
+    }
+    sincronizarCasillasFicha();
+    if (redibujar && estado.turnosFicha) {
+        renderizarTurnosFicha();
+    } else {
+        actualizarBarraSeleccionFicha();
+    }
+}
+
+function renderizarTurnosFicha() {
+    const contenedor = $('ficha-turnos');
+    if (!contenedor || !estado.turnosFicha) {
+        return;
+    }
+    const { proximos, anteriores } = estado.turnosFicha;
+    const cancelables = reconciliarSeleccionFicha();
+    const n = estado.seleccionadosFicha.size;
+    const todosMarcados = cancelables.length > 0 && cancelables.every((t) => estado.seleccionadosFicha.has(t.id_turno));
+    const mostrarModo = estado.modoSeleccionFicha && cancelables.length > 0;
+
+    renderizar(contenedor, html`
+        <div class="eg-ficha__subhead">
+            <h4 class="eg-ficha__subtitulo">Próximos turnos</h4>
+            ${cancelables.length > 0 && html`
+                <button type="button" class="eg-btn eg-btn--sm" id="btn-ficha-modo-cancelacion" aria-pressed="${estado.modoSeleccionFicha}">
+                    ${icono('checklist')}<span>${estado.modoSeleccionFicha ? 'Salir de selección' : 'Cancelar varios'}</span>
+                </button>`}
+        </div>
+        ${mostrarModo && html`
+            <div class="eg-seleccion-panel eg-seleccion-panel--ficha" id="barra-ficha-seleccion">
+                <div class="eg-seleccion-panel__bar">
+                    <div class="eg-seleccion-panel__info">
+                        <span class="ms text-primary" aria-hidden="true">checklist</span>
+                        <div>
+                            <strong id="ficha-seleccion-contador" aria-live="polite">${n === 1 ? '1 turno seleccionado' : `${n} turnos seleccionados`}</strong>
+                            <p class="small text-muted mb-0">Elegí los próximos turnos cancelables de este paciente para cancelarlos juntos.</p>
+                        </div>
+                    </div>
+                    <div class="eg-seleccion-panel__actions">
+                        <button type="button" class="eg-btn eg-btn--sm" id="btn-ficha-seleccionar-todo" aria-pressed="${todosMarcados}">
+                            ${todosMarcados ? 'Deseleccionar todo' : `Seleccionar todo (${cancelables.length})`}
+                        </button>
+                        <button type="button" class="eg-btn eg-btn--sm eg-btn--danger" id="btn-ficha-cancelar-seleccionados" ?disabled="${n === 0}">
+                            ${icono('event_busy')}<span>Cancelar seleccionados (${n})</span>
+                        </button>
+                    </div>
+                </div>
+            </div>`}
+        ${proximos.length > 0
+            ? listaTurnosFicha(proximos, { seleccionable: mostrarModo })
+            : html`<p class="eg-ficha__vacio">No tiene turnos próximos agendados.</p>`}
+
+        ${anteriores.length > 0 && html`
+            <div class="mt-4 pt-3 border-top">
+                <h4 class="eg-ficha__subtitulo">Turnos anteriores</h4>
+                ${listaTurnosFicha(anteriores)}
+            </div>`}`);
+}
+
+async function cancelarSeleccionadosFicha() {
+    const btn = $('btn-ficha-cancelar-seleccionados');
+    if (!btn || btn.disabled) return;
+
+    const elegidos = ordenarSeleccionadosFicha();
+    if (elegidos.length === 0) {
+        actualizarBarraSeleccionFicha();
+        return;
+    }
+
+    const invalidos = elegidos.filter((t) => !esTurnoCancelable(t, estado.usuario));
+    if (invalidos.length > 0) {
+        for (const inv of invalidos) {
+            estado.seleccionadosFicha.delete(inv.id_turno);
+        }
+        sincronizarCasillasFicha();
+        actualizarBarraSeleccionFicha();
+        notificar('Uno o más turnos seleccionados ya no pueden cancelarse. Revisá la selección.', 'error');
+        return;
+    }
+
+    if (elegidos.length > MAX_CANCELACION_MULTIPLE) {
+        notificar(`Podés cancelar hasta ${MAX_CANCELACION_MULTIPLE} turnos por operación. Reducí la selección e intentá de nuevo.`, 'error');
+        return;
+    }
+
+    const n = elegidos.length;
+    const aceptado = await confirmar({
+        titulo: n === 1 ? '¿Cancelar el turno seleccionado?' : `¿Cancelar los ${n} turnos seleccionados?`,
+        mensaje: html`
+            <p class="mb-2">Se pasarán a estado <strong>Cancelado</strong> sin eliminarse del historial (${n} ${n === 1 ? 'turno' : 'turnos'}):</p>
+            <ul class="eg-seleccion-confirm-list mb-0 ps-3">${elegidos.map((t) => html`
+                <li><strong>${formatearFecha(t.fecha)} · ${formatearHora(t.hora)} hs</strong>${!esProfesional(estado.usuario) ? ` (${t.profesional ? nombreCompleto(t.profesional) : 'Sin profesional'})` : ''}</li>`)}
+            </ul>`,
+        textoAceptar: `Sí, cancelar (${n})`,
+        textoCancelar: 'No, volver',
+        peligro: true,
+    });
+
+    if (!aceptado) return;
+
+    botonCargando(btn, true, 'Cancelando…');
+    try {
+        const respuesta = await turnos.cancelarMultiple(elegidos.map((t) => t.id_turno));
+        const cantidad = respuesta?.cantidad ?? n;
+        estado.seleccionadosFicha.clear();
+        estado.modoSeleccionFicha = false;
+        notificar(cantidad === 1 ? 'Se canceló 1 turno.' : `Se cancelaron ${cantidad} turnos.`);
+        await Promise.all([historialClinico.recargar(), cargarTurnosFicha(), cargarProximos().then(mostrarListado)]);
+    } catch (error) {
+        notificarError(error);
+    } finally {
+        if (btn.dataset.contenidoOriginal !== undefined) {
+            botonCargando(btn, false);
+        }
+        actualizarBarraSeleccionFicha();
+    }
+}
+
 // silencioso: sin el "cargando" (para la actualización automática con la hora)
 async function cargarTurnosFicha({ silencioso = false } = {}) {
     const contenedor = $('ficha-turnos');
@@ -708,17 +941,8 @@ async function cargarTurnosFicha({ silencioso = false } = {}) {
             return;
         }
 
-        renderizar(contenedor, html`
-            <h4 class="eg-ficha__subtitulo">Próximos turnos</h4>
-            ${proximos.length > 0
-                ? listaTurnosFicha(proximos)
-                : html`<p class="eg-ficha__vacio">No tiene turnos próximos agendados.</p>`}
-
-            ${anteriores.length > 0 && html`
-                <div class="mt-4 pt-3 border-top">
-                    <h4 class="eg-ficha__subtitulo">Turnos anteriores</h4>
-                    ${listaTurnosFicha(anteriores)}
-                </div>`}`);
+        estado.turnosFicha = { pacienteId: id, proximos, anteriores };
+        renderizarTurnosFicha();
     } catch (error) {
         if (estado.fichaId === id) {
             mostrarError(contenedor, error, () => cargarTurnosFicha());
@@ -743,11 +967,48 @@ function prepararTurnosFicha() {
         zonas: () => [$('ficha-turnos'), $('pacientes-cuerpo')],
         redibujar: () => Promise.all([cargarTurnosFicha({ silencioso: true }), cargarProximos().then(mostrarListado)]),
     });
+    $('ficha-paciente')?.addEventListener('hidden.bs.modal', () => {
+        estado.modoSeleccionFicha = false;
+        estado.seleccionadosFicha.clear();
+        estado.turnosFicha = null;
+    });
     $('ficha-cuerpo').addEventListener('click', (evento) => {
         const paciente = estado.todos.find((p) => p.id_paciente === estado.fichaId);
         if (paciente && evento.target.closest('[data-accion="agendar-paciente"]')) {
             estado.acciones.abrirNuevo({ paciente });
+            return;
         }
+        if (evento.target.closest('#btn-ficha-modo-cancelacion')) {
+            if (estado.modoSeleccionFicha) {
+                limpiarSeleccionFicha({ salirDeModo: true, redibujar: true });
+            } else if (turnosCancelablesFicha().length > 0) {
+                estado.modoSeleccionFicha = true;
+                renderizarTurnosFicha();
+            }
+            return;
+        }
+        if (evento.target.closest('#btn-ficha-seleccionar-todo')) {
+            alternarSeleccionTodoFicha();
+            return;
+        }
+        if (evento.target.closest('#btn-ficha-cancelar-seleccionados')) {
+            cancelarSeleccionadosFicha();
+        }
+    });
+    $('ficha-cuerpo').addEventListener('change', (evento) => {
+        const casilla = evento.target.closest?.('[data-seleccion-turno]');
+        if (!casilla) return;
+        const id = Number(casilla.dataset.seleccionTurno);
+        const turno = (estado.turnosFicha?.proximos || []).find((t) => t.id_turno === id);
+        if (casilla.checked && turno && tienePermiso(estado.usuario, PERMISO.TURNOS_EDITAR) && esTurnoCancelable(turno, estado.usuario)) {
+            estado.seleccionadosFicha.set(id, turno);
+            casilla.closest?.('.eg-turno')?.classList?.add('is-selected');
+        } else {
+            casilla.checked = false;
+            estado.seleccionadosFicha.delete(id);
+            casilla.closest?.('.eg-turno')?.classList?.remove('is-selected');
+        }
+        actualizarBarraSeleccionFicha();
     });
 }
 
